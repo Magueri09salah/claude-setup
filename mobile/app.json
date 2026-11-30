@@ -21,7 +21,7 @@
       }
     },
     "ios": {
-      "icon": "./assets/images/app-icon.png",
+      "icon": "./assets/images/app-icon-ios.png",
       "bundleIdentifier": "com.codeboujida.app",
       "supportsTablet": false,
       "config": {
