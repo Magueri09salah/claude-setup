@@ -148,14 +148,22 @@ export function preloadInterstitial(): void {
 /**
  * Show the ad, resolving once it is dismissed. Resolves immediately when there
  * is nothing ready, so the caller can always `await` this and then navigate.
+ *
+ * `everyTime` skips the 60s cooldown. Used ONLY before a video of
+ * «الدروس التطبيقية» — the client asked for an ad before EVERY video
+ * (owner decision 2026-11-30, told that AdMob discourages an ad on every tap
+ * and may limit the account for it). What still spaces them out there is the
+ * load itself: an interstitial is single-use and takes a few seconds to
+ * fetch, so a video opened right after the previous ad simply finds nothing
+ * ready and plays without one.
  */
-export function showInterstitial(): Promise<void> {
+export function showInterstitial(opts?: { everyTime?: boolean }): Promise<void> {
   const current = ad;
   if (!current || !loaded) {
     note(lastAdNote ? `لم يُعرض — ${lastAdNote}` : "لم يُعرض — لا يوجد إعلان جاهز");
     return Promise.resolve();
   }
-  if (Date.now() - lastShownAt < COOLDOWN_MS) {
+  if (!opts?.everyTime && Date.now() - lastShownAt < COOLDOWN_MS) {
     note("لم يُعرض — فاصل زمني قصير بين السلاسل");
     return Promise.resolve();
   }

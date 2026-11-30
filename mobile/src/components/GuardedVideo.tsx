@@ -1,7 +1,7 @@
 import { useFocusEffect, useNavigation } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { VideoView, type VideoPlayer } from "expo-video";
-import { useCallback, useEffect, useState } from "react";
+import { forwardRef, useCallback, useEffect, useRef, useState } from "react";
 import {
   Platform,
   Pressable,
@@ -45,10 +45,20 @@ const FULLSCREEN_OPTIONS = OWN_FULLSCREEN
   ? NO_FULLSCREEN
   : ANDROID_SECURE_FULLSCREEN;
 
-/** Our fullscreen's state. On Android it simply never turns on. */
-export function useVideoFullscreen() {
+/**
+ * Our fullscreen's state. On Android it simply never turns on (Android's
+ * fullscreen is the native activity — see InlineVideo's `autoFullscreen`).
+ *
+ * `startFullscreen` (owner request 2026-11-30): the video page OPENS in full
+ * screen and the candidate makes it small with the button. On iOS that is
+ * just this state starting true — the overlay appears as soon as the screen
+ * renders a player.
+ */
+export function useVideoFullscreen(startFullscreen = false) {
   const navigation = useNavigation();
-  const [isFullscreen, setFullscreen] = useState(false);
+  const [isFullscreen, setFullscreen] = useState(
+    startFullscreen && OWN_FULLSCREEN,
+  );
 
   // An edge swipe while scrubbing would pop the screen out from under the video.
   useEffect(() => {
@@ -73,18 +83,23 @@ export function useVideoFullscreen() {
  *   video while the rest of the screen went black.
  * - `fullscreenOptions`: per platform, see FULLSCREEN_OPTIONS above.
  */
-function SecureVideoView({ player }: { player: VideoPlayer }) {
+const SecureVideoView = forwardRef<
+  VideoView,
+  { player: VideoPlayer; onFirstFrameRender?: () => void }
+>(function SecureVideoView({ player, onFirstFrameRender }, ref) {
   return (
     <VideoView
+      ref={ref}
       player={player}
       style={StyleSheet.absoluteFill}
       contentFit="contain"
       surfaceType="textureView"
       fullscreenOptions={FULLSCREEN_OPTIONS}
       nativeControls
+      onFirstFrameRender={onFirstFrameRender}
     />
   );
-}
+});
 
 interface InlineProps {
   player: VideoPlayer;
@@ -92,7 +107,18 @@ interface InlineProps {
   style: StyleProp<ViewStyle>;
   isFullscreen: boolean;
   onEnterFullscreen: () => void;
+  /**
+   * Open in full screen by itself, ONCE (owner request 2026-11-30). On
+   * Android this asks the VideoView to start the native fullscreen activity —
+   * the patched, FLAG_SECURE one, with ANDROID_SECURE_FULLSCREEN's
+   * orientation "default", so it follows the phone like the button does. On
+   * iOS it does nothing here: useVideoFullscreen(true) starts our overlay.
+   */
+  autoFullscreen?: boolean;
 }
+
+/** Long enough for the native view to be attached before we open fullscreen. */
+const AUTO_FULLSCREEN_DELAY_MS = 300;
 
 /**
  * The player inside its card. While fullscreen it renders an empty box: ONE
@@ -104,12 +130,41 @@ export function InlineVideo({
   style,
   isFullscreen,
   onEnterFullscreen,
+  autoFullscreen = false,
 }: InlineProps) {
+  const viewRef = useRef<VideoView>(null);
+  // Once only: after the candidate makes it small it must STAY small, even
+  // when the first-frame event fires again (the player switching quality).
+  const autoDone = useRef(false);
+
+  const enterAutoFullscreen = useCallback(() => {
+    if (!autoFullscreen || OWN_FULLSCREEN || autoDone.current) return;
+    const view = viewRef.current;
+    if (!view) return;
+    autoDone.current = true;
+    view.enterFullscreen().catch(() => {
+      // Too early — the first rendered frame below tries again.
+      autoDone.current = false;
+    });
+  }, [autoFullscreen]);
+
+  // Tried shortly after mount so the video does not start small first; the
+  // first rendered frame is the backstop if the view was not ready yet.
+  useEffect(() => {
+    if (!autoFullscreen || OWN_FULLSCREEN) return;
+    const t = setTimeout(enterAutoFullscreen, AUTO_FULLSCREEN_DELAY_MS);
+    return () => clearTimeout(t);
+  }, [autoFullscreen, enterAutoFullscreen]);
+
   return (
     <View style={style}>
       {!isFullscreen && (
         <>
-          <SecureVideoView player={player} />
+          <SecureVideoView
+            ref={viewRef}
+            player={player}
+            onFirstFrameRender={enterAutoFullscreen}
+          />
           {/* iOS only — Android shows the player's own icon. Rendered after
               the video so it sits on top. */}
           {OWN_FULLSCREEN && (

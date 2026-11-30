@@ -1,5 +1,5 @@
 import { Image } from "expo-image";
-import { router, useLocalSearchParams } from "expo-router";
+import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -9,6 +9,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { preloadInterstitial, showInterstitial } from "@/ads/interstitial";
 import type { ApiLessonVideo } from "@/api/types";
 import { getLessonVideos } from "@/api/videos";
 import { Icon } from "@/components/Icon";
@@ -61,11 +62,35 @@ export default function VideoLessonScreen() {
     void load();
   }, [load]);
 
-  const open = (v: ApiLessonVideo) =>
+  // A full-screen ad before EVERY video here (client request 2026-11-30, same
+  // ad as the one before a series result). Fetched as soon as this list is on
+  // screen — and again each time the candidate comes back from a video, since
+  // an ad is single-use — so it is ready by the time a square is tapped.
+  useFocusEffect(
+    useCallback(() => {
+      preloadInterstitial();
+    }, []),
+  );
+
+  // Blocks a second tap while the ad is up, which would open two videos.
+  const [opening, setOpening] = useState(false);
+
+  // Ad FIRST, then the page — so the ad can never play over the video's sound.
+  // Fail-open like the results hand-off: no ad ready, no network or a dead SDK
+  // all resolve at once (≤1.5s), and the video opens without one.
+  const open = async (v: ApiLessonVideo) => {
+    if (opening) return;
+    setOpening(true);
+    try {
+      await showInterstitial({ everyTime: true });
+    } finally {
+      setOpening(false);
+    }
     router.push({
       pathname: "/video",
       params: { source: "lesson", lessonId: String(id), videoId: String(v.id) },
     });
+  };
 
   return (
     <ScreenBackground style={styles.screen}>
@@ -113,7 +138,7 @@ export default function VideoLessonScreen() {
             return (
               <PressableScale
                 key={v.id}
-                onPress={() => open(v)}
+                onPress={() => void open(v)}
                 style={[styles.card, { width: basis }]}
                 accessibilityLabel={`${v.title} — الفيديو ${i + 1}`}
               >

@@ -116,7 +116,10 @@ export default function VideoScreen() {
   const player = useVideoPlayer(url, (p) => {
     p.play();
   });
-  const fullscreen = useVideoFullscreen();
+  // Opens in FULL SCREEN, both sections (owner request 2026-11-30); the
+  // fullscreen button makes it small and back again. Follows the phone's
+  // orientation like the button always did — nothing is forced sideways.
+  const fullscreen = useVideoFullscreen(true);
 
   // As wide as the screen allows, but never taller than what is left under the
   // header — turned sideways, a full-width 16:9 box would run off the bottom.
@@ -155,6 +158,7 @@ export default function VideoScreen() {
               style={styles.player}
               isFullscreen={fullscreen.isFullscreen}
               onEnterFullscreen={fullscreen.enter}
+              autoFullscreen
             />
           </View>
         )}
