@@ -9,10 +9,23 @@ import {
 } from "react-native";
 import { api, ApiError } from "@/api/client";
 import { AppTextInput } from "@/components/AppTextInput";
+import { AuthBackBar } from "@/components/AuthBackBar";
 import { Icon } from "@/components/Icon";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { colors, font, space, type } from "@/theme/tokens";
+
+/** The two new-password boxes — see the note where they are rendered. */
+const PASSWORD_BOX = {
+  ltr: true,
+  secureTextEntry: true,
+  textContentType: "oneTimeCode",
+  autoComplete: "off",
+  importantForAutofill: "no",
+  autoCapitalize: "none",
+  autoCorrect: false,
+  spellCheck: false,
+} as const;
 
 // Two steps on one screen: prove ownership with the phone + the 3 digits the
 // candidate chose at registration, then pick a new password. The password
@@ -85,6 +98,7 @@ export default function ForgotPasswordScreen() {
   if (done) {
     return (
       <ScreenBackground style={styles.screen}>
+        <AuthBackBar />
         <ScrollView contentContainerStyle={styles.centered}>
           <Icon name="checkCircle" size={48} color={colors.success} />
           <Text style={styles.title}>تم تغيير كلمة المرور</Text>
@@ -107,6 +121,9 @@ export default function ForgotPasswordScreen() {
 
   return (
     <ScreenBackground style={styles.screen}>
+      {/* Every page has a way back (owner request 2026-11-30) — this one had
+          none, unlike login and register beside it. */}
+      <AuthBackBar />
       {/* "padding" on Android too — see register.tsx. */}
       <KeyboardAvoidingView
         behavior="padding"
@@ -157,36 +174,29 @@ export default function ForgotPasswordScreen() {
             </>
           ) : (
             <>
-              {/* textContentType is NOT optional here (owner report 2026-09-24:
-                  the confirm field would not accept typing on iPhone). With two
-                  secureTextEntry boxes and no content type, iOS guesses they are
-                  a password pair, puts its own "Strong Password" AutoFill on top
-                  of them, and swallows what you type into the second one. Saying
-                  newPassword outright makes iOS handle the pair properly instead
-                  of guessing. */}
+              {/* The confirm box would not take typing — on iPhone (owner
+                  report 2026-09-24) and, still, on BOTH platforms (2026-11-30).
+                  The 09-24 attempt marked both boxes "newPassword", which is
+                  exactly what invites the phone's password manager in: iOS lays
+                  its yellow "Strong Password" AutoFill over the pair and the
+                  second box swallows keystrokes, and Android's autofill
+                  (Google / Samsung Pass) offers to fill a generated password
+                  the same way. These boxes now tell BOTH managers to stay out:
+                  `oneTimeCode` is the known iOS switch that keeps Strong
+                  Password off a secure field, and autoComplete off +
+                  importantForAutofill no do the same on Android. Nothing is
+                  lost — the app has no associated domain, so a saved password
+                  could never be offered back here anyway. Keep the two boxes
+                  identical: the bug was always about the SECOND one. */}
               <AppTextInput
                 label="كلمة المرور الجديدة (8 أحرف فأكثر)"
-                ltr
-                secureTextEntry
-                textContentType="newPassword"
-                autoComplete="new-password"
-                autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
-                passwordRules="minlength: 8;"
+                {...PASSWORD_BOX}
                 value={password}
                 onChangeText={setPassword}
               />
               <AppTextInput
                 label="تأكيد كلمة المرور"
-                ltr
-                secureTextEntry
-                textContentType="newPassword"
-                autoComplete="new-password"
-                autoCapitalize="none"
-                autoCorrect={false}
-                spellCheck={false}
-                passwordRules="minlength: 8;"
+                {...PASSWORD_BOX}
                 value={confirm}
                 onChangeText={setConfirm}
               />

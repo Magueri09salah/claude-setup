@@ -4,6 +4,7 @@ import { listAttempts } from "@/db/attempts";
 import { computeProgress } from "@/quiz/progressStats";
 import { colors, font, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
+import { TabBackButton } from "@/components/TabBackButton";
 
 export default function ProgressScreen() {
   const attempts = listAttempts();
@@ -26,6 +27,7 @@ export default function ProgressScreen() {
     <ScreenBackground style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.header}>
+          <TabBackButton />
           <Text style={[styles.title, styles.titleFlex]}>تقدّمي</Text>
         </View>
 

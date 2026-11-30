@@ -1,5 +1,13 @@
 import { router, useLocalSearchParams } from "expo-router";
-import { Alert, ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import {
+  Alert,
+  Pressable,
+  ScrollView,
+  Share,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { useOpenLocked } from "@/auth/useOpenLocked";
 import { lastAdStatus } from "@/ads/interstitial";
 import { Icon } from "@/components/Icon";
@@ -109,12 +117,27 @@ export default function ResultsScreen() {
       <ScrollView
         contentContainerStyle={[styles.content, { paddingBottom }]}
       >
-        <Text style={styles.heading}>
-          النتيجة{" "}
-          <Text style={{ color: attempt.passed ? colors.success : colors.danger }}>
-            {attempt.score}/{attempt.total}
+        {/* ← = «قائمة السلاسل» (owner request 2026-11-30: a back button on
+            every page). The empty box on the right balances the arrow so the
+            score stays centred. */}
+        <View style={styles.headerRow}>
+          <Pressable
+            onPress={backToList}
+            hitSlop={10}
+            style={styles.headerSide}
+            accessibilityRole="button"
+            accessibilityLabel="رجوع إلى قائمة السلاسل"
+          >
+            <Icon name="back" size={26} color={colors.text} />
+          </Pressable>
+          <Text style={[styles.heading, styles.headingFlex]}>
+            النتيجة{" "}
+            <Text style={{ color: attempt.passed ? colors.success : colors.danger }}>
+              {attempt.score}/{attempt.total}
+            </Text>
           </Text>
-        </Text>
+          <View style={styles.headerSide} />
+        </View>
 
         {firstPass && (
           <View style={styles.lane}>
@@ -247,6 +270,9 @@ const styles = StyleSheet.create({
     color: colors.text,
     textAlign: "center",
   },
+  headerRow: { flexDirection: "row", alignItems: "center" },
+  headingFlex: { flex: 1 },
+  headerSide: { width: 26 },
   lane: {
     flexDirection: "row",
     justifyContent: "center",

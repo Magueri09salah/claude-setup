@@ -64,6 +64,8 @@ export interface LessonVideo {
   title: string;
   videoKey: string;
   sizeBytes: number | null;
+  /** The app's square card picture (2026-11-30); null = lesson cover. */
+  thumbKey: string | null;
 }
 
 /** الشق التطبيقي — a flat, ordered list of practical-driving videos. */

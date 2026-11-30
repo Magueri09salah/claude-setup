@@ -11,6 +11,7 @@ import {
 import { useOpenLocked } from "@/auth/useOpenLocked";
 import { Icon } from "@/components/Icon";
 import { PressableScale } from "@/components/PressableScale";
+import { TabBackButton } from "@/components/TabBackButton";
 import {
   listTopCategories,
   signProgressByCategory,
@@ -62,6 +63,7 @@ export default function LessonsHomeScreen() {
     <ScreenBackground style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.header}>
+          <TabBackButton />
           <Text style={[styles.title, styles.titleFlex]}>الدروس التطبيقية</Text>
         </View>
 

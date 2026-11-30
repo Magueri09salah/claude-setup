@@ -334,6 +334,10 @@ model LessonVideo {
   videoKey  String
   // Recorded at upload so the admin can see what it is costing.
   sizeBytes Int?
+  // The square card's picture in the app (owner request 2026-11-30). Optional:
+  // without one the card falls back to the lesson's own cover. Signed on
+  // demand with the video, never part of the offline bundle.
+  thumbKey  String?
   lesson    Lesson @relation(fields: [lessonId], references: [id], onDelete: Cascade)
 
   @@index([lessonId, orderNum])

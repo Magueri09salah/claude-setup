@@ -1,5 +1,5 @@
+import { Image } from "expo-image";
 import { router, useLocalSearchParams } from "expo-router";
-import { useVideoPlayer } from "expo-video";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -11,50 +11,40 @@ import {
 } from "react-native";
 import type { ApiLessonVideo } from "@/api/types";
 import { getLessonVideos } from "@/api/videos";
-import {
-  FullscreenVideo,
-  InlineVideo,
-  useVideoFullscreen,
-} from "@/components/GuardedVideo";
 import { Icon } from "@/components/Icon";
 import { PressableScale } from "@/components/PressableScale";
 import { getLesson } from "@/db/lessons";
-import { useScreenCaptureGuard } from "@/security/screenCapture";
+import { gridBasis, useResponsive } from "@/theme/useResponsive";
 import { colors, font, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { useBottomInset } from "@/theme/useScreenInsets";
 
-function sizeLabel(bytes: number | null): string | null {
-  if (!bytes) return null;
-  const mb = bytes / (1024 * 1024);
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} غ.ب` : `${Math.round(mb)} م.ب`;
-}
-
 // Video lesson (المركبة). Unlike the sign grid, videos are STREAMED: they are
 // far too large to sit in the offline bundle, so this screen needs a connection
 // and says so plainly when there isn't one.
+//
+// Tapping a video opens it ALONE on /video, playing by itself (owner request
+// 2026-11-30) — it used to play in a box at the top of this list, off-screen
+// when the tapped row was near the bottom. Nothing plays here any more, so the
+// screen-capture guard moved to /video with the player.
+//
+// The videos are SQUARE PICTURE CARDS in a grid (owner request, same day),
+// not full-width rows. The picture is the video's own (uploaded per video in
+// the panel, signed with the list like the الدروس النظرية posters); without
+// one, the lesson's own cover — already on the phone — stands in, and a plain
+// ▶ tile only when the lesson has no cover either.
 export default function VideoLessonScreen() {
-  // Premium content that is STREAMED, never bundled — so screen RECORDING is
-  // the leak that matters here, not a still capture. FLAG_SECURE blocks both
-  // (owner decision 2026-10-11, extending the quiz guard to video).
-  useScreenCaptureGuard("lesson-videos");
-
   // Edge-to-edge: the last card would sit under Android's navigation
   // bar without this (owner report 2026-09-23).
   const paddingBottom = useBottomInset();
+  const { columns } = useResponsive();
+  const basis = gridBasis(columns);
   const params = useLocalSearchParams<{ lessonId: string }>();
   const id = Number(params.lessonId);
   const lesson = getLesson(id);
 
   const [videos, setVideos] = useState<ApiLessonVideo[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [activeId, setActiveId] = useState<number | null>(null);
-
-  const active = videos?.find((v) => v.id === activeId) ?? null;
-  const player = useVideoPlayer(active?.url ?? null, (p) => {
-    p.play();
-  });
-  const fullscreen = useVideoFullscreen();
 
   const load = useCallback(async () => {
     setFailed(false);
@@ -71,6 +61,12 @@ export default function VideoLessonScreen() {
     void load();
   }, [load]);
 
+  const open = (v: ApiLessonVideo) =>
+    router.push({
+      pathname: "/video",
+      params: { source: "lesson", lessonId: String(id), videoId: String(v.id) },
+    });
+
   return (
     <ScreenBackground style={styles.screen}>
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom }]}>
@@ -82,19 +78,6 @@ export default function VideoLessonScreen() {
             {lesson?.title ?? "الدرس"}
           </Text>
         </View>
-
-        {active && (
-          <View style={styles.playerCard}>
-            {/* Capture-safe player + our own fullscreen — see GuardedVideo. */}
-            <InlineVideo
-              player={player}
-              style={styles.player}
-              isFullscreen={fullscreen.isFullscreen}
-              onEnterFullscreen={fullscreen.enter}
-            />
-            <Text style={styles.playerTitle}>{active.title}</Text>
-          </View>
-        )}
 
         {videos === null && !failed && (
           <View style={styles.stateCard}>
@@ -124,39 +107,44 @@ export default function VideoLessonScreen() {
           </View>
         )}
 
-        {videos?.map((v, i) => {
-          const isActive = v.id === activeId;
-          const size = sizeLabel(v.sizeBytes);
-          return (
-            <PressableScale
-              key={v.id}
-              onPress={() => setActiveId(v.id)}
-              style={[styles.row, isActive && styles.rowActive]}
-            >
-              <View style={[styles.badge, isActive && styles.badgeActive]}>
-                <Icon
-                  name={isActive ? "play" : "video"}
-                  size={18}
-                  color={isActive ? colors.onAccent : colors.lessons}
-                />
-              </View>
-              <View style={styles.rowTexts}>
-                <Text style={styles.rowTitle} numberOfLines={2}>
+        <View style={styles.grid}>
+          {videos?.map((v, i) => {
+            const picture = v.thumbUrl ?? lesson?.image_path ?? null;
+            return (
+              <PressableScale
+                key={v.id}
+                onPress={() => open(v)}
+                style={[styles.card, { width: basis }]}
+                accessibilityLabel={`${v.title} — الفيديو ${i + 1}`}
+              >
+                <View style={styles.thumbWrap}>
+                  {picture ? (
+                    <Image
+                      source={{ uri: picture }}
+                      style={styles.thumb}
+                      contentFit="cover"
+                    />
+                  ) : (
+                    <View style={[styles.thumb, styles.thumbFallback]}>
+                      <Icon name="video" size={32} color={colors.lessons} />
+                    </View>
+                  )}
+                  {/* Centred ▶ so the square reads as a video, not a photo. */}
+                  <View style={styles.playOverlay} pointerEvents="none">
+                    <View style={styles.playBadge}>
+                      <Icon name="play" size={22} color={colors.text} />
+                    </View>
+                  </View>
+                </View>
+                {/* Title only — no number, no size (owner request 2026-11-30). */}
+                <Text style={styles.cardTitle} numberOfLines={2}>
                   {v.title}
                 </Text>
-                <Text style={styles.rowMeta}>
-                  {size ? `الفيديو ${i + 1} · ${size}` : `الفيديو ${i + 1}`}
-                </Text>
-              </View>
-            </PressableScale>
-          );
-        })}
+              </PressableScale>
+            );
+          })}
+        </View>
       </ScrollView>
-
-      {/* Same screen, same window — that is what keeps it unrecordable. */}
-      {active && fullscreen.isFullscreen && (
-        <FullscreenVideo player={player} onExit={fullscreen.exit} />
-      )}
     </ScreenBackground>
   );
 }
@@ -167,45 +155,48 @@ const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", gap: space.md },
   title: { ...type.title, color: colors.text },
   titleFlex: { flex: 1, textAlign: "right" },
-  playerCard: {
+  grid: { flexDirection: "row", flexWrap: "wrap", gap: space.md },
+  // NO flex/flexGrow — `flex: 1` beats the inline `width: basis` and stops the
+  // row wrapping (same trap as the الدروس النظرية grid, 2026-09-24).
+  card: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,
     borderWidth: 1,
     borderColor: colors.border,
-    overflow: "hidden",
+    padding: space.sm,
+    gap: space.sm,
     ...shadow.card,
   },
-  player: { width: "100%", aspectRatio: 16 / 9, backgroundColor: "#000000" },
-  playerTitle: {
-    ...type.label,
-    color: colors.text,
-    textAlign: "right",
-    padding: space.md,
-  },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.md,
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    padding: space.md,
-    ...shadow.card,
-  },
-  rowActive: { borderColor: colors.lessons },
-  badge: {
-    width: 44,
-    height: 44,
+  thumbWrap: { position: "relative" },
+  // Square (owner request 2026-11-30).
+  thumb: {
+    width: "100%",
+    aspectRatio: 1,
     borderRadius: radius.md,
-    backgroundColor: "rgba(255,211,72,0.14)",
+    backgroundColor: colors.surfaceAlt,
+  },
+  thumbFallback: { alignItems: "center", justifyContent: "center" },
+  playOverlay: {
+    ...StyleSheet.absoluteFillObject,
     alignItems: "center",
     justifyContent: "center",
   },
-  badgeActive: { backgroundColor: colors.lessons },
-  rowTexts: { flex: 1, gap: 2 },
-  rowTitle: { fontFamily: font.bold, fontSize: 15, color: colors.text, textAlign: "right" },
-  rowMeta: { ...type.label, fontSize: 12, color: colors.textDim, textAlign: "right" },
+  playBadge: {
+    width: 44,
+    height: 44,
+    borderRadius: radius.pill,
+    backgroundColor: "rgba(20,21,25,0.6)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  cardTitle: {
+    fontFamily: font.bold,
+    fontSize: 14,
+    color: colors.text,
+    textAlign: "center",
+    // Two lines reserved so every card in the grid is the same height.
+    minHeight: 2 * 20,
+  },
   stateCard: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,

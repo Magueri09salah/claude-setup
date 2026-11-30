@@ -152,6 +152,9 @@ contentRouter.get("/lessons/:id/videos", async (req, res) => {
       title: v.title,
       sizeBytes: v.sizeBytes,
       url: await storage.getSignedUrl(v.videoKey),
+      // The square card's picture (2026-11-30). null = the app shows the
+      // lesson's own cover instead.
+      thumbUrl: v.thumbKey ? await storage.getSignedUrl(v.thumbKey) : null,
     })),
   );
   res.json({ videos });

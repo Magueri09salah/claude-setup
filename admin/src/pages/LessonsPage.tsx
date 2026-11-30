@@ -40,6 +40,7 @@ import type {
   LessonVideo,
   Sign,
 } from "../api/types";
+import { notifications } from "@mantine/notifications";
 import { notifyError, notifySuccess } from "../notify";
 
 /** Human size for the video table — bytes are meaningless at this scale. */
@@ -117,6 +118,16 @@ export function LessonsPage() {
   const [signPreview, setSignPreview] = useState<string | null>(null);
   const [editVideo, setEditVideo] = useState<LessonVideo | null>(null);
   const [editVideoTitle, setEditVideoTitle] = useState("");
+  // A picture per video — the square card in the app (owner request
+  // 2026-11-30). Signed previews by key, like the lesson covers.
+  const [videoThumbs, setVideoThumbs] = useState<Record<string, string>>({});
+  // Optional picture chosen in the «فيديو جديد» dialog.
+  const [videoPicture, setVideoPicture] = useState<File | null>(null);
+  // ✏️ dialog: a newly picked picture + its local preview, or «إزالة» pressed
+  // on the CURRENT one.
+  const [editVideoPicture, setEditVideoPicture] = useState<File | null>(null);
+  const [editVideoPreview, setEditVideoPreview] = useState<string | null>(null);
+  const [videoPictureRemoved, setVideoPictureRemoved] = useState(false);
 
   const currentCat = path.length > 0 ? path[path.length - 1]! : null;
 
@@ -194,6 +205,19 @@ export function LessonsPage() {
         `/admin/lessons/${lessonId}/videos`,
       );
       setVideos(r.videos);
+      const keys = r.videos
+        .map((v) => v.thumbKey)
+        .filter((k): k is string => !!k);
+      // /admin/media-urls signs at most 50 keys a call.
+      const urls: Record<string, string> = {};
+      for (let i = 0; i < keys.length; i += 50) {
+        const u = await api<{ urls: Record<string, string> }>(
+          "/admin/media-urls",
+          { method: "POST", json: { keys: keys.slice(i, i + 50) } },
+        );
+        Object.assign(urls, u.urls);
+      }
+      setVideoThumbs(urls);
     } catch (e) {
       notifyError(e);
     }
@@ -414,9 +438,31 @@ export function LessonsPage() {
     }
   };
 
+  const pickEditVideoPicture = (f: File | null) => {
+    setEditVideoPicture(f);
+    setEditVideoPreview((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return f ? URL.createObjectURL(f) : null;
+    });
+  };
+
   const openEditVideo = (v: LessonVideo) => {
     setEditVideo(v);
     setEditVideoTitle(v.title);
+    pickEditVideoPicture(null);
+    setVideoPictureRemoved(false);
+  };
+
+  const closeEditVideo = () => {
+    setEditVideo(null);
+    pickEditVideoPicture(null);
+  };
+
+  /** PUT a picture on a video — shared by the ✏️ dialog and the upload one. */
+  const uploadVideoPicture = async (videoId: number, file: File) => {
+    const fd = new FormData();
+    fd.append("thumb", file);
+    await api(`/admin/videos/${videoId}/thumb`, { method: "PUT", formData: fd });
   };
 
   const saveVideo = async () => {
@@ -427,19 +473,36 @@ export function LessonsPage() {
         method: "PATCH",
         json: { title: editVideoTitle.trim() },
       });
-      notifySuccess("تم الحفظ", "عُدّل عنوان الفيديو");
-      setEditVideo(null);
+      if (editVideoPicture) {
+        await uploadVideoPicture(editVideo.id, editVideoPicture);
+      } else if (videoPictureRemoved && editVideo.thumbKey) {
+        await api(`/admin/videos/${editVideo.id}/thumb`, { method: "DELETE" });
+      }
+      notifySuccess("تم الحفظ", `عُدّل الفيديو «${editVideoTitle.trim()}»`);
+      closeEditVideo();
       await loadVideos(selectedLesson.id);
     } catch (e) {
       notifyError(e);
+      // The title may have saved before the picture failed — show what is real.
+      await loadVideos(selectedLesson.id);
     } finally {
       setSaving(false);
     }
   };
 
+  // The picture the ✏️ dialog shows: a freshly picked file first, else the
+  // current one unless the admin removed it.
+  const editVideoPictureShown =
+    editVideoPreview ??
+    (editVideo?.thumbKey && !videoPictureRemoved
+      ? mediaUrl(videoThumbs[editVideo.thumbKey])
+      : undefined) ??
+    null;
+
   const openVideoModal = () => {
     setVideoTitle("");
     setVideoFile(null);
+    setVideoPicture(null);
     setVideoProgress(null);
     setVideoModal(true);
   };
@@ -451,12 +514,26 @@ export function LessonsPage() {
       const fd = new FormData();
       fd.append("title", videoTitle.trim());
       fd.append("file", videoFile);
-      await uploadWithProgress(
+      const r = await uploadWithProgress<{ video: LessonVideo }>(
         `/admin/lessons/${selectedLesson.id}/videos`,
         fd,
         setVideoProgress,
       );
       notifySuccess("تم الرفع", `أُضيف الفيديو «${videoTitle.trim()}»`);
+      // The picture goes up as its own small request (5MB cap) once the video
+      // exists. If only this part fails the video is already saved — say so,
+      // the picture can be added later with ✏️.
+      if (videoPicture) {
+        try {
+          await uploadVideoPicture(r.video.id, videoPicture);
+        } catch {
+          notifications.show({
+            color: "orange",
+            title: "الصورة لم تُرفع",
+            message: "الفيديو محفوظ — أضف الصورة لاحقاً بزر ✏️",
+          });
+        }
+      }
       setVideoModal(false);
       await Promise.all([
         loadVideos(selectedLesson.id),
@@ -807,6 +884,7 @@ export function LessonsPage() {
               <Table.Thead>
                 <Table.Tr>
                   <Table.Th w={50}>#</Table.Th>
+                  <Table.Th w={72}>الصورة</Table.Th>
                   <Table.Th>العنوان</Table.Th>
                   <Table.Th w={110}>الحجم</Table.Th>
                   <Table.Th w={140}>إجراءات</Table.Th>
@@ -816,6 +894,32 @@ export function LessonsPage() {
                 {videos.map((v, i) => (
                   <Table.Tr key={v.id}>
                     <Table.Td>{i + 1}</Table.Td>
+                    <Table.Td>
+                      {/* Square, like the card the app draws. No picture =
+                          the app uses the lesson's cover, hence the hint. */}
+                      {v.thumbKey && videoThumbs[v.thumbKey] ? (
+                        <Image
+                          src={mediaUrl(videoThumbs[v.thumbKey])}
+                          w={48}
+                          h={48}
+                          radius="sm"
+                          fit="cover"
+                          alt=""
+                        />
+                      ) : (
+                        <Stack
+                          w={48}
+                          h={48}
+                          align="center"
+                          justify="center"
+                          bg="var(--zinc-100)"
+                          style={{ borderRadius: 4 }}
+                          title="بدون صورة — يظهر غلاف الدرس في التطبيق"
+                        >
+                          <IconPhoto size={18} color="var(--zinc-400)" />
+                        </Stack>
+                      )}
+                    </Table.Td>
                     <Table.Td>
                       <Group gap="xs" wrap="nowrap">
                         <IconVideo size={16} color="var(--zinc-500)" />
@@ -1161,6 +1265,38 @@ export function LessonsPage() {
               )}
             </Group>
           </div>
+          <div>
+            <Text size="sm" fw={500} mb={4}>
+              صورة الفيديو (اختياري)
+            </Text>
+            <Text size="xs" c="dimmed" mb="xs">
+              تظهر في مربّع الفيديو داخل التطبيق. بدونها يظهر غلاف الدرس. صورة
+              مربّعة، WEBP أو PNG أو JPG، بحد أقصى 5 ميغابايت.
+            </Text>
+            <Group gap="xs">
+              <FileButton
+                onChange={setVideoPicture}
+                accept="image/webp,image/png,image/jpeg"
+              >
+                {(props) => (
+                  <Button
+                    {...props}
+                    variant="light"
+                    size="compact-sm"
+                    leftSection={<IconPhoto size={14} />}
+                    disabled={videoProgress !== null}
+                  >
+                    {videoPicture ? "تغيير الصورة" : "اختيار صورة"}
+                  </Button>
+                )}
+              </FileButton>
+              {videoPicture && (
+                <Text size="xs" c="dimmed">
+                  {videoPicture.name}
+                </Text>
+              )}
+            </Group>
+          </div>
 
           {videoProgress !== null && (
             <div>
@@ -1217,8 +1353,8 @@ export function LessonsPage() {
 
       <Modal
         opened={editVideo !== null}
-        onClose={() => setEditVideo(null)}
-        title="تعديل عنوان الفيديو"
+        onClose={closeEditVideo}
+        title="تعديل الفيديو"
         centered
       >
         <Stack>
@@ -1231,11 +1367,74 @@ export function LessonsPage() {
               if (e.key === "Enter" && editVideoTitle.trim()) void saveVideo();
             }}
           />
+          <div>
+            <Text size="sm" fw={500} mb={4}>
+              صورة الفيديو
+            </Text>
+            <Text size="xs" c="dimmed" mb="xs">
+              تظهر في مربّع الفيديو داخل التطبيق. بدونها يظهر غلاف الدرس. صورة
+              مربّعة، WEBP أو PNG أو JPG، بحد أقصى 5 ميغابايت.
+            </Text>
+            <Group gap="sm" align="center">
+              {editVideoPictureShown ? (
+                <Image
+                  src={editVideoPictureShown}
+                  w={72}
+                  h={72}
+                  radius="sm"
+                  fit="cover"
+                  alt=""
+                />
+              ) : (
+                <Stack
+                  w={72}
+                  h={72}
+                  align="center"
+                  justify="center"
+                  bg="var(--zinc-100)"
+                  style={{ borderRadius: 4 }}
+                >
+                  <IconPhoto size={22} color="var(--zinc-400)" />
+                </Stack>
+              )}
+              <FileButton
+                onChange={(f) => {
+                  pickEditVideoPicture(f);
+                  if (f) setVideoPictureRemoved(false);
+                }}
+                accept="image/webp,image/png,image/jpeg"
+              >
+                {(props) => (
+                  <Button
+                    {...props}
+                    variant="light"
+                    size="compact-sm"
+                    leftSection={<IconPhoto size={14} />}
+                  >
+                    {editVideoPictureShown ? "تغيير الصورة" : "اختيار صورة"}
+                  </Button>
+                )}
+              </FileButton>
+              {editVideoPictureShown && (
+                <Button
+                  variant="subtle"
+                  color="red"
+                  size="compact-sm"
+                  onClick={() => {
+                    pickEditVideoPicture(null);
+                    setVideoPictureRemoved(true);
+                  }}
+                >
+                  إزالة
+                </Button>
+              )}
+            </Group>
+          </div>
           <Text size="xs" c="dimmed">
             الفيديو نفسه لا يتغيّر. لاستبداله احذفه ثم ارفع فيديو جديداً.
           </Text>
           <Group justify="flex-end">
-            <Button variant="default" onClick={() => setEditVideo(null)}>
+            <Button variant="default" onClick={closeEditVideo}>
               إلغاء
             </Button>
             <Button

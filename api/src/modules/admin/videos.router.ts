@@ -19,11 +19,24 @@ const ALLOWED_VIDEO: Record<string, string> = {
   "video/x-m4v": "m4v",
 };
 
+const ALLOWED_IMAGE: Record<string, string> = {
+  "image/webp": "webp",
+  "image/png": "png",
+  "image/jpeg": "jpg",
+};
+
 // diskStorage, NOT memoryStorage: a video must never be held in RAM — one
 // concurrent upload would be enough to take the process down.
 const uploadVideo = multer({
   storage: multer.diskStorage({ destination: os.tmpdir() }),
   limits: { fileSize: MAX_VIDEO_BYTES, files: 1 },
+});
+
+// Pictures only, 5MB like every other picture in the panel — NOT the 500MB
+// video multer above, which would let a "picture" be a whole film.
+const uploadThumb = multer({
+  storage: multer.diskStorage({ destination: os.tmpdir() }),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
 });
 
 const titleSchema = z.string().trim().min(1).max(200);
@@ -95,6 +108,56 @@ videosRouter.patch("/videos/:id", async (req, res) => {
   const video = await prisma.lessonVideo.update({
     where: { id },
     data: { title },
+  });
+  res.json({ video });
+});
+
+/**
+ * Set or replace a lesson video's picture — the square card in the app (owner
+ * request 2026-11-30). Same recipe as the الشق التطبيقي covers: a NEW key
+ * every time (_v2, _v3 …), because keys are immutable and nothing may keep
+ * serving an old picture under the same name; the old object stays in
+ * storage like every other replace in the panel. Named by the video's id, not
+ * its orderNum, so a reorder can never make two videos share a base name.
+ * Phones see it the next time the lesson opens — the video list is fetched
+ * live, no «نشر» involved.
+ */
+videosRouter.put(
+  "/videos/:id/thumb",
+  uploadThumb.single("thumb"),
+  async (req, res) => {
+    const id = idParam.parse(req.params.id);
+    const thumb = req.file;
+    if (!thumb) throw new ApiError(400, "Missing file field 'thumb'");
+    const ext = ALLOWED_IMAGE[thumb.mimetype];
+    if (!ext) {
+      throw new ApiError(415, "Unsupported picture type — webp/png/jpg only");
+    }
+    const existing = await prisma.lessonVideo.findUnique({ where: { id } });
+    if (!existing) throw new ApiError(404, "Video not found");
+
+    const base = `lessons/${existing.lessonId}/video_${existing.id}_poster`;
+    let thumbKey = `${base}.${ext}`;
+    for (let v = 2; await storage.exists(thumbKey); v++) {
+      thumbKey = `${base}_v${v}.${ext}`;
+    }
+    await storage.putFile(thumbKey, thumb.path, thumb.mimetype);
+    const video = await prisma.lessonVideo.update({
+      where: { id },
+      data: { thumbKey },
+    });
+    res.json({ video });
+  },
+);
+
+/** Remove a video's picture; the app falls back to the lesson's cover. */
+videosRouter.delete("/videos/:id/thumb", async (req, res) => {
+  const id = idParam.parse(req.params.id);
+  const existing = await prisma.lessonVideo.findUnique({ where: { id } });
+  if (!existing) throw new ApiError(404, "Video not found");
+  const video = await prisma.lessonVideo.update({
+    where: { id },
+    data: { thumbKey: null },
   });
   res.json({ video });
 });

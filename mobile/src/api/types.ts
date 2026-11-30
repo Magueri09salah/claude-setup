@@ -50,6 +50,28 @@ export interface ApiLessonVideo {
   title: string;
   sizeBytes: number | null;
   url: string;
+  /**
+   * The square card's picture, signed like the video (2026-11-30). Optional
+   * because a server not yet redeployed does not send it; null/absent = the
+   * card shows the lesson's own cover.
+   */
+  thumbUrl?: string | null;
+}
+
+/** A الدروس النظرية video (/content/practical-videos). */
+export interface ApiPracticalVideo {
+  id: number;
+  orderNum: number;
+  title: string;
+  sizeBytes: number | null;
+  /**
+   * null when `locked` — the API mints a video url only for a candidate who is
+   * entitled to it (owner decision 2026-09-25, gated like the exam series).
+   */
+  url: string | null;
+  /** Always sent when the video has one, locked or not: it is the teaser. */
+  thumbUrl: string | null;
+  locked: boolean;
 }
 
 export interface Manifest {

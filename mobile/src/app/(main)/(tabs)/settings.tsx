@@ -12,6 +12,7 @@ import { useQuestionSeconds } from "@/quiz/timerPref";
 import { lastSyncError, wipeAndResync, type SyncProgress } from "@/sync/engine";
 import { colors, font, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
+import { TabBackButton } from "@/components/TabBackButton";
 
 export default function SettingsScreen() {
   const { user, forgetDeletedAccount } = useAuth();
@@ -115,6 +116,7 @@ export default function SettingsScreen() {
     <ScreenBackground style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.header}>
+          <TabBackButton />
           <Text style={[styles.title, styles.titleFlex]}>الإعدادات</Text>
         </View>
 

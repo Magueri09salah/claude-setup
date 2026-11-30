@@ -23,6 +23,9 @@ const MAP = {
   // Start a series over — distinct from `refresh`, which means "sync".
   restart: "restart",
   list: "format-list-numbered",
+  // Password fields: show / hide what was typed (owner request 2026-11-30).
+  eye: "eye-outline",
+  eyeOff: "eye-off-outline",
   // features
   exam: "traffic-light",
   car: "car",

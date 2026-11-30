@@ -1,6 +1,5 @@
 import { Image } from "expo-image";
 import { router } from "expo-router";
-import { useVideoPlayer } from "expo-video";
 import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
@@ -10,79 +9,42 @@ import {
   Text,
   View,
 } from "react-native";
-import { api } from "@/api/client";
+import type { ApiPracticalVideo } from "@/api/types";
+import { getPracticalVideos } from "@/api/videos";
 import { useAuth } from "@/auth/AuthContext";
 import { useOpenLocked } from "@/auth/useOpenLocked";
-import {
-  FullscreenVideo,
-  InlineVideo,
-  useVideoFullscreen,
-} from "@/components/GuardedVideo";
 import { Icon } from "@/components/Icon";
 import { PressableScale } from "@/components/PressableScale";
-import { useScreenCaptureGuard } from "@/security/screenCapture";
 import { gridBasis, useResponsive } from "@/theme/useResponsive";
 import { colors, font, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { useBottomInset } from "@/theme/useScreenInsets";
 
-interface PracticalVideo {
-  id: number;
-  orderNum: number;
-  title: string;
-  sizeBytes: number | null;
-  /**
-   * null when `locked` — the API mints a video url only for a candidate who is
-   * entitled to it (owner decision 2026-09-25, gated like the exam series).
-   */
-  url: string | null;
-  /** Always sent when the video has one, locked or not: it is the teaser. */
-  thumbUrl: string | null;
-  locked: boolean;
-}
-
-function sizeLabel(bytes: number | null): string | null {
-  if (!bytes) return null;
-  const mb = bytes / (1024 * 1024);
-  return mb >= 1024 ? `${(mb / 1024).toFixed(1)} غ.ب` : `${Math.round(mb)} م.ب`;
-}
-
-// الدروس التطبيقية — a flat list of practical-driving videos as cards, opened
-// straight from home. Streamed like the lesson videos, so this screen needs a
-// connection and says so plainly when there isn't one.
+// «الدروس النظرية» (the home card; route /practical) — a flat grid of
+// streamed videos, so this screen needs a connection and says so plainly when
+// there isn't one.
+//
+// Tapping a video opens it ALONE on /video, playing by itself (owner request
+// 2026-11-30). It used to play in a box at the top of this grid, so a video
+// near the bottom started off-screen. Nothing plays here any more, which is
+// why this list no longer carries the screen-capture guard: the posters are
+// deliberately public teasers, and the guard now lives on /video.
 export default function PracticalScreen() {
   const { user } = useAuth();
   const openLocked = useOpenLocked();
-  // Same reasoning as the video lessons: these are gated, streamed and never
-  // written to disk, so a screen recording is the whole file. Guarded even
-  // though the LIST also shows locked rows — the posters are deliberately
-  // public teasers, and splitting the guard by row state would mean turning
-  // it off while a player is on screen.
-  useScreenCaptureGuard("practical");
 
   // Edge-to-edge: the last card would sit under Android's navigation
   // bar without this (owner report 2026-09-23).
   const paddingBottom = useBottomInset();
-  const { columns, isWide } = useResponsive();
+  const { columns } = useResponsive();
   const basis = gridBasis(columns);
-  const [videos, setVideos] = useState<PracticalVideo[] | null>(null);
+  const [videos, setVideos] = useState<ApiPracticalVideo[] | null>(null);
   const [failed, setFailed] = useState(false);
-  const [activeId, setActiveId] = useState<number | null>(null);
-
-  // A locked video can never become active (the card routes to sign-up or
-  // /unlock instead), so the player is only ever handed a url it is allowed to play.
-  const active = videos?.find((v) => v.id === activeId) ?? null;
-  const player = useVideoPlayer(active?.url ?? null, (p) => {
-    p.play();
-  });
-  const fullscreen = useVideoFullscreen();
 
   const load = useCallback(async () => {
     setFailed(false);
     try {
-      const r = await api<{ videos: PracticalVideo[] }>(
-        "/content/practical-videos",
-      );
+      const r = await getPracticalVideos();
       setVideos(r.videos);
     } catch {
       setVideos(null);
@@ -100,6 +62,19 @@ export default function PracticalScreen() {
     void load();
   }, [load, accountKey]);
 
+  // A locked video never reaches /video: the padlock goes to sign-up or
+  // /unlock, exactly as before.
+  const open = (v: ApiPracticalVideo) => {
+    if (v.locked) {
+      openLocked();
+      return;
+    }
+    router.push({
+      pathname: "/video",
+      params: { source: "practical", videoId: String(v.id) },
+    });
+  };
+
   return (
     <ScreenBackground style={styles.screen}>
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom }]}>
@@ -109,19 +84,6 @@ export default function PracticalScreen() {
           </Pressable>
           <Text style={[styles.title, styles.titleFlex]}>الدروس النظرية</Text>
         </View>
-
-        {active && (
-          <View style={[styles.playerCard, isWide && styles.playerCardWide]}>
-            {/* Capture-safe player + our own fullscreen — see GuardedVideo. */}
-            <InlineVideo
-              player={player}
-              style={styles.player}
-              isFullscreen={fullscreen.isFullscreen}
-              onEnterFullscreen={fullscreen.enter}
-            />
-            <Text style={styles.playerTitle}>{active.title}</Text>
-          </View>
-        )}
 
         {videos === null && !failed && (
           <View style={styles.stateCard}>
@@ -154,19 +116,14 @@ export default function PracticalScreen() {
 
         <View style={styles.grid}>
           {videos?.map((v, i) => {
-            const isActive = v.id === activeId;
-            const size = sizeLabel(v.sizeBytes);
             return (
               <PressableScale
                 key={v.id}
-                onPress={() =>
-                  v.locked ? openLocked() : setActiveId(v.id)
-                }
+                onPress={() => open(v)}
                 style={[
                   styles.card,
                   { width: basis },
                   v.locked && styles.cardLocked,
-                  isActive && styles.cardActive,
                 ]}
                 accessibilityLabel={
                   v.locked
@@ -190,34 +147,30 @@ export default function PracticalScreen() {
                       />
                     </View>
                   )}
-                  <View style={styles.playBadge}>
-                    <Icon
-                      name={v.locked ? "lock" : isActive ? "pause" : "play"}
-                      size={16}
-                      color={v.locked ? colors.premium : colors.text}
-                    />
-                  </View>
+                  {/* «مقفل» rides on the picture instead of a line under the
+                      title, so locked and open cards stay the same height. */}
+                  {v.locked ? (
+                    <View style={[styles.playBadge, styles.lockedBadge]}>
+                      <Icon name="lock" size={14} color={colors.premium} />
+                      <Text style={styles.lockedText}>مقفل</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.playBadge}>
+                      <Icon name="play" size={16} color={colors.text} />
+                    </View>
+                  )}
                 </View>
+                {/* Title only (owner request 2026-11-30): no number, no size
+                    line — and no «اشتراك» wording, which the stores read as
+                    selling digital access. */}
                 <Text style={styles.cardTitle} numberOfLines={2}>
                   {v.title}
-                </Text>
-                <Text style={styles.cardMeta}>
-                  {v.locked
-                    ? "مقفل — اضغط للاشتراك"
-                    : size
-                      ? `الدرس ${i + 1} · ${size}`
-                      : `الدرس ${i + 1}`}
                 </Text>
               </PressableScale>
             );
           })}
         </View>
       </ScrollView>
-
-      {/* Same screen, same window — that is what keeps it unrecordable. */}
-      {active && fullscreen.isFullscreen && (
-        <FullscreenVideo player={player} onExit={fullscreen.exit} />
-      )}
     </ScreenBackground>
   );
 }
@@ -228,23 +181,6 @@ const styles = StyleSheet.create({
   header: { flexDirection: "row", alignItems: "center", gap: space.md },
   title: { ...type.display, color: colors.text },
   titleFlex: { flex: 1, textAlign: "right" },
-  playerCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: "hidden",
-    ...shadow.card,
-  },
-  player: { width: "100%", aspectRatio: 16 / 9, backgroundColor: "#000000" },
-  // A 16:9 player across a full tablet width pushes the list off-screen.
-  playerCardWide: { alignSelf: "center", width: "70%" },
-  playerTitle: {
-    ...type.label,
-    color: colors.text,
-    textAlign: "right",
-    padding: space.md,
-  },
   grid: { flexDirection: "row", flexWrap: "wrap", gap: space.md },
   // Dimmed like a locked lesson card, so "you cannot open this" reads before
   // the text does.
@@ -262,7 +198,6 @@ const styles = StyleSheet.create({
     gap: space.sm,
     ...shadow.card,
   },
-  cardActive: { borderColor: colors.lessons },
   thumbWrap: { position: "relative" },
   thumb: {
     width: "100%",
@@ -282,6 +217,14 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
+  // The padlock grows into a pill with its word, same dark chip.
+  lockedBadge: {
+    width: undefined,
+    flexDirection: "row",
+    gap: space.xs,
+    paddingHorizontal: space.sm,
+  },
+  lockedText: { fontFamily: font.bold, fontSize: 12, color: colors.premium },
   cardTitle: {
     fontFamily: font.bold,
     fontSize: 14,
@@ -289,12 +232,6 @@ const styles = StyleSheet.create({
     textAlign: "center",
     // Two lines reserved so every card is the same height.
     minHeight: 2 * 20,
-  },
-  cardMeta: {
-    ...type.label,
-    fontSize: 11,
-    color: colors.textDim,
-    textAlign: "center",
   },
   stateCard: {
     backgroundColor: colors.surface,
