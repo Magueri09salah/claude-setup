@@ -1,7 +1,6 @@
 import { router } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
-  ActivityIndicator,
   Modal,
   Pressable,
   ScrollView,
@@ -15,35 +14,30 @@ import { WelcomeSplash } from "@/components/WelcomeSplash";
 import { Icon } from "@/components/Icon";
 import { LiveSection } from "@/components/LiveSection";
 import { LivesBell } from "@/components/LivesBell";
-import { hasLocalContent, runSync, type SyncResult } from "@/sync/engine";
+import { hasLocalContent, runSync } from "@/sync/engine";
+import { useSyncOutcome } from "@/sync/useSyncStatus";
 import { colors, radius, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 
 export default function HomeScreen() {
   const { user, logout } = useAuth();
-  const [hasContent, setHasContent] = useState(() => hasLocalContent());
-  const [syncing, setSyncing] = useState(false);
-  const [lastResult, setLastResult] = useState<SyncResult | null>(null);
+  // Whoever ran it — cold start, coming back to the app, an automatic retry —
+  // since there is no refresh button here any more (owner request 2026-12-02).
+  const { running: syncing, lastResult } = useSyncOutcome();
+  // Re-read whenever a sync starts or ends (that is what re-renders this).
+  const hasContent = hasLocalContent();
   const [menuOpen, setMenuOpen] = useState(false);
   // Only ever true on a device with nothing downloaded yet — captured once, so
   // the greeting cannot reappear when the first sync lands mid-session.
   const [greeting, setGreeting] = useState(() => !hasLocalContent());
 
-  const doSync = useCallback(async () => {
-    setSyncing(true);
-    // No progress callback any more: the download is background work now, and
-    // the only places that report it are the cards waiting on their own files.
-    const result = await runSync();
-    setHasContent(hasLocalContent());
-    setLastResult(result);
-    setSyncing(false);
-  }, []);
-
   // Cold-start trigger. Deliberately NOT awaited by the greeting below: the
-  // download carries on while the candidate is already using the app.
+  // download carries on while the candidate is already using the app. No
+  // progress callback: the cards waiting on their own files report it. A run
+  // that ends short retries by itself (sync engine), so nothing here has to.
   useEffect(() => {
-    void doSync();
-  }, [doSync]);
+    void runSync();
+  }, []);
 
   // A fixed two-second welcome, not "until the download finishes" (owner
   // decision 2026-09-28). A first sync can take minutes on a slow connection,
@@ -59,24 +53,13 @@ export default function HomeScreen() {
   return (
     <ScreenBackground style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
-        {/* Owner layout (2026-09-26): bell on the RIGHT, refresh on the LEFT,
+        {/* Owner layout (2026-09-26): bell on the RIGHT, menu on the LEFT,
             no greeting, and signing out moved behind the menu button so a
-            mis-tap can no longer end the session. */}
+            mis-tap can no longer end the session. The refresh button that sat
+            beside the menu is GONE (owner request 2026-12-02): content syncs
+            on launch, on coming back to the app, and retries by itself. */}
         <View style={styles.headerRow}>
           <View style={styles.headerSide}>
-            <Pressable
-              onPress={() => void doSync()}
-              disabled={syncing}
-              style={styles.iconButton}
-              accessibilityRole="button"
-              accessibilityLabel="تحديث المحتوى"
-            >
-              {syncing ? (
-                <ActivityIndicator size="small" color={colors.text} />
-              ) : (
-                <Icon name="refresh" size={18} color={colors.text} />
-              )}
-            </Pressable>
             <Pressable
               onPress={() => setMenuOpen(true)}
               style={styles.iconButton}
@@ -156,7 +139,7 @@ export default function HomeScreen() {
         )}
         {!syncing && !hasContent && (
           <Text style={styles.empty}>
-            لا يوجد محتوى بعد — اضغط زر التحديث عندما يتوفر اتصال بالإنترنت.
+            لا يوجد محتوى بعد — سيتم تحميله تلقائياً عند توفر الإنترنت.
           </Text>
         )}
 

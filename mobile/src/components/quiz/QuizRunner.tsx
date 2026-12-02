@@ -235,7 +235,7 @@ export function QuizRunner({ source }: { source: QuizSource }) {
       <ScreenBackground style={styles.centered}>
         <Text style={styles.emptyTitle}>لا توجد أسئلة محمّلة</Text>
         <Text style={styles.emptyText}>
-          عد إلى الرئيسية واضغط "تحديث" عند توفر الإنترنت لتحميل الأسئلة.
+          سيتم تحميل الأسئلة تلقائياً عند توفر الإنترنت — عد إليها بعد قليل.
         </Text>
         <Pressable onPress={() => router.back()} style={styles.emptyButton}>
           <Text style={styles.emptyButtonText}>رجوع</Text>

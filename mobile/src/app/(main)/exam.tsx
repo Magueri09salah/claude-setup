@@ -90,7 +90,7 @@ export default function ExamListScreen() {
 
         {series.length === 0 ? (
           <Text style={styles.empty}>
-            لا يوجد محتوى بعد — عد إلى الرئيسية واضغط "تحديث".
+            لا يوجد محتوى بعد — سيتم تحميله تلقائياً عند توفر الإنترنت.
           </Text>
         ) : (
           series.map((s) => {

@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from "expo-file-system";
+import { AppState } from "react-native";
 import { api, apiFetch } from "../api/client";
 import type { ApiQuestion, ApiSign, Manifest } from "../api/types";
 import { API_URL } from "../config";
@@ -24,7 +25,27 @@ export interface SyncProgress {
 export type SyncResult = "up-to-date" | "synced" | "partial" | "offline";
 
 const MEDIA_BATCH = 20;
-const FOREGROUND_THROTTLE_MS = 60 * 60 * 1000;
+// Was one hour. The home refresh button is gone (owner request 2026-12-02), so
+// coming back to the app is now the ordinary way new content arrives — and a
+// check that finds nothing new is a 304 costing the server three tiny queries.
+const FOREGROUND_THROTTLE_MS = 5 * 60 * 1000;
+
+// A sync that ended short (no connection, a file that failed) tries again by
+// itself, sooner at first and then less often, so a phone that stays offline
+// does not hammer anything. Also what replaces the old refresh button.
+const RETRY_FIRST_MS = 30 * 1000;
+const RETRY_MAX_MS = 5 * 60 * 1000;
+
+/**
+ * A question opens only once its picture, its sound AND its correction voice
+ * are all on disk (owner request 2026-12-02). Before, the corrections came in
+ * a separate pass after every series' pictures, so a candidate could finish
+ * series 1 while its corrections were still queued behind the last series, and
+ * see the review without them. A question with no correction MP3 needs only
+ * the first two.
+ */
+const QUESTION_COMPLETE = `image_path IS NOT NULL AND audio_path IS NOT NULL
+  AND (correction_audio_key IS NULL OR correction_audio_path IS NOT NULL)`;
 
 let running = false;
 // Set by requestSync() when a sync was already running: that run fetched its
@@ -94,13 +115,37 @@ export interface SyncStatus {
 let status: SyncStatus = { running: false, progress: null };
 const statusListeners = new Set<() => void>();
 
+/**
+ * The coarse view: is a sync running, and how did the last one end — whoever
+ * started it (cold start, foreground, an automatic retry, a card). Replaced
+ * only when one of the two changes, so a screen that needs nothing finer is
+ * not re-rendered for every downloaded file.
+ */
+export interface SyncOutcome {
+  running: boolean;
+  lastResult: SyncResult | null;
+}
+
+let outcome: SyncOutcome = { running: false, lastResult: null };
+
+function notify(): void {
+  for (const listener of statusListeners) listener();
+}
+
 function setStatus(next: SyncStatus): void {
   status = next;
-  for (const listener of statusListeners) listener();
+  if (next.running !== outcome.running) {
+    outcome = { ...outcome, running: next.running };
+  }
+  notify();
 }
 
 export function getSyncStatus(): SyncStatus {
   return status;
+}
+
+export function getSyncOutcome(): SyncOutcome {
+  return outcome;
 }
 
 export function subscribeSyncStatus(listener: () => void): () => void {
@@ -229,6 +274,10 @@ function upsertQuestions(rows: ApiQuestion[]): void {
         correctionChanged ? null : (existing?.correction_audio_path ?? null),
         q.correctionHidden ? 1 : 0,
         q.correctionAudioHidden ? 1 : 0,
+        // A NEW question waits for its correction too (QUESTION_COMPLETE), but
+        // a correction added or swapped on a question already on the phone
+        // does not close it again: its series stays open while the new voice
+        // downloads a moment later in this same run.
         mediaChanged ? 0 : (existing?.downloaded ?? 0),
         q.updatedAt,
       );
@@ -247,11 +296,55 @@ export function lastSyncError(): string | null {
   return lastError;
 }
 
+let retryTimer: ReturnType<typeof setTimeout> | null = null;
+let retryDelay = RETRY_FIRST_MS;
+
+/** After a run: arm the automatic retry if it ended short, disarm it if not. */
+function scheduleRetry(result: SyncResult): void {
+  if (result === "synced" || result === "up-to-date") {
+    if (retryTimer) clearTimeout(retryTimer);
+    retryTimer = null;
+    retryDelay = RETRY_FIRST_MS;
+    return;
+  }
+  if (retryTimer) return; // one is already waiting
+  const delay = retryDelay;
+  retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
+  retryTimer = setTimeout(() => {
+    retryTimer = null;
+    // Not in the background: coming back to the app retries straight away,
+    // because maybeSyncOnForeground skips its throttle after a failed run.
+    if (AppState.currentState !== "active") return;
+    void runSync();
+  }, delay);
+}
+
 export async function runSync(
   onProgress?: (p: SyncProgress) => void,
 ): Promise<SyncResult> {
   if (running) return "up-to-date";
   running = true;
+  let result: SyncResult = "offline";
+  try {
+    result = await syncOnce(onProgress);
+  } finally {
+    running = false;
+    // Recorded BEFORE the status change goes out, so a screen re-reading on it
+    // never sees "finished" paired with the previous run's result.
+    outcome = { ...outcome, lastResult: result };
+    setStatus({ running: false, progress: null });
+    scheduleRetry(result);
+    if (rerunQueued) {
+      rerunQueued = false;
+      void runSync();
+    }
+  }
+  return result;
+}
+
+async function syncOnce(
+  onProgress?: (p: SyncProgress) => void,
+): Promise<SyncResult> {
   const report = (p: SyncProgress) => {
     setStatus({ running: true, progress: p });
     onProgress?.(p);
@@ -506,38 +599,49 @@ export async function runSync(
     }
 
     // 4. Download missing media, batching signed URLs 20 keys at a time.
+    //
+    // SERIES BY SERIES, each question's picture, sound and correction voice
+    // together (owner request 2026-12-02) — in the order the series pages list
+    // them, car (B) first. Series 1 is therefore complete, corrections
+    // included, before series 2 starts, and a candidate can work through it
+    // while the rest is still arriving. Lessons come after every series.
     const pending = db.getAllSync<QuestionRow>(
-      "SELECT * FROM questions WHERE downloaded = 0",
+      `SELECT q.* FROM questions q LEFT JOIN series s ON s.id = q.series_id
+        WHERE q.image_path IS NULL OR q.audio_path IS NULL
+           OR (q.correction_audio_key IS NOT NULL
+               AND q.correction_audio_path IS NULL)
+        ORDER BY CASE s.category WHEN 'B' THEN 0 ELSE 1 END, s.category,
+                 s.order_num, q.series_id, q.order_num`,
     );
     // A job = one file to fetch + the UPDATE that records its local path.
-    // `question` marks the two files a quiz question cannot play without.
+    // `question` marks the files a quiz question waits for (QUESTION_COMPLETE).
     const jobs: { key: string; sql: string; id: number; question?: true }[] =
       [];
     for (const q of pending) {
-      jobs.push({
-        key: q.image_key,
-        sql: "UPDATE questions SET image_path = ? WHERE id = ?",
-        id: q.id,
-        question: true,
-      });
-      jobs.push({
-        key: q.audio_key,
-        sql: "UPDATE questions SET audio_path = ? WHERE id = ?",
-        id: q.id,
-        question: true,
-      });
-    }
-    // Correction audio is optional, so it hangs off its own query rather than
-    // the `downloaded = 0` set — a question is playable without it.
-    for (const q of db.getAllSync<{ id: number; correction_audio_key: string }>(
-      `SELECT id, correction_audio_key FROM questions
-        WHERE correction_audio_key IS NOT NULL AND correction_audio_path IS NULL`,
-    )) {
-      jobs.push({
-        key: q.correction_audio_key,
-        sql: "UPDATE questions SET correction_audio_path = ? WHERE id = ?",
-        id: q.id,
-      });
+      if (q.image_path === null) {
+        jobs.push({
+          key: q.image_key,
+          sql: "UPDATE questions SET image_path = ? WHERE id = ?",
+          id: q.id,
+          question: true,
+        });
+      }
+      if (q.audio_path === null) {
+        jobs.push({
+          key: q.audio_key,
+          sql: "UPDATE questions SET audio_path = ? WHERE id = ?",
+          id: q.id,
+          question: true,
+        });
+      }
+      if (q.correction_audio_key !== null && q.correction_audio_path === null) {
+        jobs.push({
+          key: q.correction_audio_key,
+          sql: "UPDATE questions SET correction_audio_path = ? WHERE id = ?",
+          id: q.id,
+          question: true,
+        });
+      }
     }
     for (const s of db.getAllSync<{ id: number; image_key: string }>(
       "SELECT id, image_key FROM lesson_signs WHERE image_path IS NULL",
@@ -606,13 +710,13 @@ export async function runSync(
             );
           }
           db.runSync(job.sql, file.uri, job.id);
-          // Flag each question the moment its second file lands, not once the
+          // Flag each question the moment its LAST file lands, not once the
           // whole batch is over: the series page counts these to fill its
           // per-card loader, and an interrupted sync keeps what it finished.
           if (job.question) {
             db.runSync(
               `UPDATE questions SET downloaded = 1
-                WHERE id = ? AND image_path IS NOT NULL AND audio_path IS NOT NULL`,
+                WHERE id = ? AND ${QUESTION_COMPLETE}`,
               job.id,
             );
           }
@@ -623,10 +727,8 @@ export async function runSync(
         report({ phase: "media", done, total });
       }
     }
-    // A question counts as downloaded only when both files are on disk.
-    db.runSync(
-      "UPDATE questions SET downloaded = 1 WHERE image_path IS NOT NULL AND audio_path IS NOT NULL",
-    );
+    // A question counts as downloaded only when all its files are on disk.
+    db.runSync(`UPDATE questions SET downloaded = 1 WHERE ${QUESTION_COMPLETE}`);
 
     // 5. Flip the local version ONLY when everything is on disk.
     const remaining =
@@ -662,20 +764,21 @@ export async function runSync(
     console.error("[sync] failed:", e);
     lastError = e instanceof Error ? e.message : String(e);
     return "offline";
-  } finally {
-    running = false;
-    setStatus({ running: false, progress: null });
-    if (rerunQueued) {
-      rerunQueued = false;
-      void runSync();
-    }
   }
 }
 
-// Foreground trigger, throttled to once per hour (architecture skill).
+// Foreground trigger, throttled to once per 5 minutes — except right after a
+// run that ended short: then coming back to the app always retries, since that
+// is the moment the connection is most likely to have returned.
 export async function maybeSyncOnForeground(): Promise<void> {
+  const failed =
+    outcome.lastResult === "offline" || outcome.lastResult === "partial";
   const last = getMeta("last_sync");
-  if (last && Date.now() - new Date(last).getTime() < FOREGROUND_THROTTLE_MS) {
+  if (
+    !failed &&
+    last &&
+    Date.now() - new Date(last).getTime() < FOREGROUND_THROTTLE_MS
+  ) {
     return;
   }
   await runSync();

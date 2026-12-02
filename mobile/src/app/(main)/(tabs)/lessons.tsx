@@ -71,7 +71,7 @@ export default function LessonsHomeScreen() {
           <View style={styles.emptyCard}>
             <Text style={styles.emptyTitle}>لا توجد دروس بعد</Text>
             <Text style={styles.emptyText}>
-              اضغط "تحديث" في الشاشة الرئيسية عند توفر الإنترنت لتحميل الدروس.
+              سيتم تحميل الدروس تلقائياً عند توفر الإنترنت.
             </Text>
           </View>
         ) : (
