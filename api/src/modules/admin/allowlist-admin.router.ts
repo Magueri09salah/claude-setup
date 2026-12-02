@@ -8,6 +8,7 @@ import {
   isAcceptableIdentifier,
   normalizePhone,
   phoneVariants,
+  splitPhoneList,
 } from "../premium/phone";
 
 // Phone allowlist: members of a partner group get premium without paying.
@@ -15,7 +16,8 @@ import {
 export const allowlistRouter = Router();
 
 const addSchema = z.strictObject({
-  // One per line / comma / space — the admin pastes a list from WhatsApp.
+  // One per line / comma — the admin pastes a list from WhatsApp. Spaces may
+  // be formatting inside a number ("+212 637-828163"): see splitPhoneList.
   phones: z.string().min(1).max(20_000),
   note: z.string().trim().max(200).optional(),
 });
@@ -57,10 +59,9 @@ allowlistRouter.post("/allowlist", async (req, res) => {
   const adminId = req.auth!.userId;
   const note = input.note?.length ? input.note : null;
 
-  const raw = input.phones
-    .split(/[\s,;]+/)
-    .map((p) => p.trim())
-    .filter(Boolean);
+  // Not a plain split on spaces: "+212 637-828163" is ONE number. See
+  // splitPhoneList.
+  const raw = splitPhoneList(input.phones);
   if (raw.length === 0) throw new ApiError(400, "No phone numbers provided");
   if (raw.length > 500) throw new ApiError(400, "Max 500 numbers per request");
 

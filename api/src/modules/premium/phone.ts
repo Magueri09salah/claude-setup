@@ -46,6 +46,62 @@ export function isAcceptableIdentifier(normalized: string): boolean {
   return /^\d{6,24}$/.test(normalized);
 }
 
+/** A WhatsApp account id is a whole entry on its own (seen: 15-16 digits). */
+const WHATSAPP_ID_MIN_DIGITS = 15;
+/** "+212", "00212", "212" — a prefix that belongs to the piece after it. */
+const COUNTRY_CODE_ONLY = /^(?:\+|00)?212$/;
+
+function isWholeEntry(text: string): boolean {
+  return (
+    isValidMoroccanMobile(normalizePhone(text)) ||
+    text.replace(/\D/g, "").length >= WHATSAPP_ID_MIN_DIGITS
+  );
+}
+
+/**
+ * The allowlist's paste box → one string per number (owner request
+ * 2026-12-02).
+ *
+ * Lines, commas and semicolons always separate numbers. A SPACE is ambiguous:
+ * WhatsApp copies a number as "+212 637-828163", where the space is only
+ * formatting, but an admin may also put "0612345678 0698765432" on one line.
+ * Splitting on every space (the old rule) turned the first into "+212" —
+ * refused — plus "637-828163". So the pieces of a line are joined back up
+ * until they form a whole number, then a new one starts:
+ *   "+212 637-828163"        → one number
+ *   "06 12 34 56 78"         → one number
+ *   "0612345678 0698765432"  → two numbers
+ * A whole number starting mid-line closes whatever fragment came before it
+ * (a typo), unless that fragment is just the country code. Anything left that
+ * never formed a whole number is passed on as written — the caller validates
+ * it and reports it as invalid if it is.
+ *
+ * Dashes, dots and brackets need nothing here: normalizePhone drops them.
+ */
+export function splitPhoneList(text: string): string[] {
+  const entries: string[] = [];
+  for (const line of text.split(/[\r\n,;]+/)) {
+    let current = "";
+    for (const piece of line.split(/\s+/).filter(Boolean)) {
+      if (
+        current &&
+        isWholeEntry(piece) &&
+        !COUNTRY_CODE_ONLY.test(current.replace(/[^\d+]/g, ""))
+      ) {
+        entries.push(current);
+        current = "";
+      }
+      current = current ? `${current} ${piece}` : piece;
+      if (isWholeEntry(current)) {
+        entries.push(current);
+        current = "";
+      }
+    }
+    if (current) entries.push(current);
+  }
+  return entries;
+}
+
 /**
  * Spellings a phone could already be stored as, for matching rows written
  * before normalization existed. Used only for lookups, never for writes.
