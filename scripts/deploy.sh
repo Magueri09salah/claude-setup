@@ -114,5 +114,6 @@ else
 fi
 
 log "Deploy complete"
+echo "  Site:  https://codeboujida.com"
 echo "  Panel: https://codeboujida.com/admin"
 echo "  API:   https://codeboujida.com/api/health"

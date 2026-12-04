@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- No script runs on this page, so the policy allows none. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Code Boujida — تحضير امتحان رخصة السياقة بالمغرب</title>
+  <meta name="description" content="تطبيق Code Boujida للتحضير لامتحان رخصة السياقة بالمغرب: سلاسل الامتحان، الدروس النظرية والتطبيقية بالدارجة، ويشتغل بدون أنترنيت. Code de la route Maroc.">
+  <link rel="canonical" href="https://codeboujida.com/">
+  <meta name="theme-color" content="#141519">
+  <!-- Safari on iPhone shows its own "open in the App Store" banner. -->
+  <meta name="apple-itunes-app" content="app-id=6814231359">
+
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="192x192" href="/static/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+  <link rel="preload" href="/static/fonts/tajawal-800.woff" as="font" type="font/woff" crossorigin>
+  <link rel="preload" href="/static/fonts/tajawal-400.woff" as="font" type="font/woff" crossorigin>
+
+  <!-- Link preview (WhatsApp, Facebook…) -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Code Boujida">
+  <meta property="og:locale" content="ar_MA">
+  <meta property="og:url" content="https://codeboujida.com/">
+  <meta property="og:title" content="Code Boujida — تحضير امتحان رخصة السياقة بالمغرب">
+  <meta property="og:description" content="سلاسل امتحان ودروس بالدارجة، ويشتغل بدون أنترنيت. حمّل التطبيق على Android و iPhone.">
+  <meta property="og:image" content="https://codeboujida.com/static/og-image.jpg">
+  <meta property="og:image:width" content="1024">
+  <meta property="og:image:height" content="500">
+  <meta name="twitter:card" content="summary_large_image">
+
+  <style>
+    /* Tajawal, SIL Open Font License 1.1 — /static/fonts/OFL.txt */
+    @font-face { font-family: "Tajawal"; font-weight: 400; font-display: swap;
+      src: url("/static/fonts/tajawal-400.woff") format("woff"); }
+    @font-face { font-family: "Tajawal"; font-weight: 700; font-display: swap;
+      src: url("/static/fonts/tajawal-700.woff") format("woff"); }
+    @font-face { font-family: "Tajawal"; font-weight: 800; font-display: swap;
+      src: url("/static/fonts/tajawal-800.woff") format("woff"); }
+
+    /* Same "Night Drive" palette as the app: asphalt ground, lane-paint
+       yellow as the one hero accent, blue/green only as card edges. */
+    :root {
+      --bg: #141519; --bg-soft: #1B1D23; --surface: #22242B;
+      --yellow: #FFD348; --blue: #4FA8F0; --green: #2FBF71;
+      --ink-on-yellow: #141519;
+      --text: #F2F3F5; --dim: rgba(242, 243, 245, 0.64);
+      --border: rgba(255, 255, 255, 0.08);
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+    body {
+      margin: 0; color: var(--text); line-height: 1.7;
+      font-family: "Tajawal", "Segoe UI", Tahoma, sans-serif;
+      background:
+        radial-gradient(60rem 36rem at 90% -8rem, rgba(255, 211, 72, 0.10), transparent 62%),
+        radial-gradient(48rem 36rem at -10% 18rem, rgba(79, 168, 240, 0.08), transparent 60%),
+        linear-gradient(180deg, var(--bg) 0%, var(--bg-soft) 100%);
+      background-color: var(--bg);
+      min-height: 100vh;
+    }
+    a { color: inherit; }
+    img { max-width: 100%; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 20px; }
+    .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+    .i { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2;
+      stroke-linecap: round; stroke-linejoin: round; flex: none; }
+    :focus-visible { outline: 3px solid var(--yellow); outline-offset: 3px; border-radius: 8px; }
+
+    /* ── Top bar ─────────────────────────────────────────────── */
+    .top { display: flex; align-items: center; justify-content: space-between; padding: 18px 0; }
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none;
+      font-weight: 800; font-size: 21px; }
+    .brand img { width: 46px; height: 46px; }
+    .pill { display: inline-flex; align-items: center; height: 42px; padding: 0 20px;
+      border-radius: 999px; background: var(--yellow); color: var(--ink-on-yellow);
+      font-weight: 700; font-size: 15px; text-decoration: none;
+      transition: transform .15s ease; }
+    .pill:hover { transform: translateY(-1px); }
+
+    /* ── Hero ────────────────────────────────────────────────── */
+    .hero { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 48px;
+      align-items: center; padding: 36px 0 72px; }
+    .eyebrow { display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px;
+      border: 1px solid var(--border); background: rgba(255, 255, 255, 0.04);
+      border-radius: 999px; font-size: 14px; font-weight: 500; color: var(--dim); }
+    .eyebrow::before { content: ""; width: 8px; height: 8px; border-radius: 50%;
+      background: var(--yellow); }
+    /* 50px max: «رخصة السياقة» never splits (nowrap), so at 56px the second
+       line overflowed and left «هاتفك» alone on a third one. */
+    h1 { font-size: clamp(32px, 4.6vw, 50px); line-height: 1.25; font-weight: 800;
+      margin: 18px 0 16px; }
+    /* Both halves stay whole, so a narrow screen breaks into three even
+       lines instead of leaving «هاتفك» alone. */
+    h1 .hl { color: var(--yellow); white-space: nowrap; }
+    h1 .nw { white-space: nowrap; }
+    .lead { font-size: clamp(17px, 1.7vw, 19px); color: var(--dim); max-width: 32em;
+      margin: 0 0 28px; }
+
+    .stores { display: flex; flex-wrap: wrap; gap: 12px; }
+    .store { display: inline-flex; align-items: center; gap: 12px; height: 60px;
+      padding: 0 18px 0 22px; border-radius: 14px; text-decoration: none; color: #fff;
+      background: #0B0C0F; border: 1px solid rgba(255, 255, 255, 0.24);
+      transition: transform .15s ease, border-color .15s ease; }
+    .store:hover { transform: translateY(-2px); border-color: rgba(255, 255, 255, 0.5); }
+    .store .i { width: 28px; height: 28px; stroke-width: 1.7; }
+    .store span { display: flex; flex-direction: column; line-height: 1.2; }
+    .store small { font-size: 12px; font-weight: 500; color: rgba(255, 255, 255, 0.72); }
+    .store b { font-size: 19px; font-weight: 700; }
+
+    .facts { list-style: none; display: flex; flex-wrap: wrap; gap: 10px;
+      margin: 26px 0 0; padding: 0; }
+    .facts li { padding: 6px 14px; border-radius: 10px; font-size: 14px; color: var(--dim);
+      background: var(--surface); border: 1px solid var(--border); }
+    .facts b { color: var(--text); font-weight: 700; }
+    .fr { margin: 18px 0 0; font-size: 14px; color: var(--dim); }
+
+    .phone-wrap { position: relative; display: flex; justify-content: center; }
+    .phone-wrap::before { content: ""; position: absolute; inset: 8% 4%;
+      background: radial-gradient(closest-side, rgba(255, 211, 72, 0.22), transparent);
+      filter: blur(24px); }
+    .phone { position: relative; width: min(300px, 76vw); padding: 10px; border-radius: 46px;
+      background: linear-gradient(150deg, #3b3e47, #1c1e24);
+      box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55), inset 0 0 0 1px rgba(255, 255, 255, 0.10); }
+    .phone::after { content: ""; position: absolute; top: 18px; left: 50%; width: 84px;
+      height: 22px; margin-left: -42px; border-radius: 20px; background: #000; }
+    .phone img { display: block; width: 100%; height: auto; border-radius: 37px; }
+
+    /* ── Road band: the app's identity is the road ───────────── */
+    .road { height: 56px; background: #0F1013; border-block: 1px solid var(--border);
+      position: relative; overflow: hidden; }
+    .road::before { content: ""; position: absolute; left: 0; right: 0; top: 50%;
+      height: 5px; margin-top: -2.5px; opacity: 0.9;
+      background: repeating-linear-gradient(to left, var(--yellow) 0 46px, transparent 46px 86px); }
+
+    /* ── Features ────────────────────────────────────────────── */
+    .features { padding: 72px 0 64px; }
+    h2 { font-size: clamp(26px, 3.4vw, 36px); line-height: 1.3; font-weight: 800;
+      margin: 0 0 10px; text-align: center; }
+    .section-sub { text-align: center; color: var(--dim); max-width: 34em;
+      margin: 0 auto 40px; font-size: 17px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border);
+      border-inline-start: 4px solid var(--accent); border-radius: 22px; padding: 22px 20px; }
+    .card .ic { width: 48px; height: 48px; border-radius: 14px; display: grid;
+      place-items: center; margin-bottom: 14px; color: var(--accent); background: var(--tint); }
+    .card h3 { font-size: 19px; font-weight: 800; line-height: 1.4; margin: 0 0 6px; }
+    .card p { margin: 0; color: var(--dim); font-size: 15.5px; line-height: 1.75; }
+    .c-blue   { --accent: var(--blue);   --tint: rgba(79, 168, 240, 0.16); }
+    .c-yellow { --accent: var(--yellow); --tint: rgba(255, 211, 72, 0.16); }
+    .c-green  { --accent: var(--green);  --tint: rgba(47, 191, 113, 0.16); }
+
+    /* ── Download ────────────────────────────────────────────── */
+    .cta { margin: 8px 0 80px; padding: 48px 24px; text-align: center; border-radius: 28px;
+      background: linear-gradient(140deg, #23252c, #18191e); border: 1px solid var(--border); }
+    .cta img { width: 92px; height: 92px; }
+    .cta h2 { margin-top: 14px; }
+    .cta p { color: var(--dim); margin: 0 auto 26px; max-width: 30em; font-size: 17px; }
+    .cta .stores { justify-content: center; }
+    .cta .where { margin: 18px auto 0; font-size: 14px; }
+
+    /* ── Footer ──────────────────────────────────────────────── */
+    footer { border-top: 1px solid var(--border); padding: 28px 0 40px; color: var(--dim);
+      font-size: 14px; }
+    .foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 14px 24px; }
+    .foot nav { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+    .foot a { text-decoration: none; }
+    .foot a:hover { color: var(--text); text-decoration: underline; }
+    .mail { display: inline-flex; align-items: center; gap: 8px; }
+    .mail .i { width: 18px; height: 18px; }
+
+    @media (max-width: 1000px) {
+      .grid { grid-template-columns: repeat(2, 1fr); }
+    }
+    @media (max-width: 860px) {
+      .hero { grid-template-columns: 1fr; text-align: center; gap: 44px; padding-top: 20px; }
+      .lead { margin-inline: auto; }
+      .hero .stores, .facts { justify-content: center; }
+    }
+    @media (max-width: 560px) {
+      .grid { grid-template-columns: 1fr; }
+      .top .pill { display: none; }
+      .store { flex: 1 1 100%; justify-content: center; }
+      .foot { flex-direction: column; align-items: flex-start; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .store, .pill { transition: none; }
+      .store:hover, .pill:hover { transform: none; }
+    }
+  </style>
+</head>
+<body>
+  <!-- Icons: Tabler Icons, MIT License, (c) Paweł Kuna -->
+  <svg class="sprite" aria-hidden="true">
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M4 3.71v16.58a.7 .7 0 0 0 1.05 .606l14.622 -8.42a.55 .55 0 0 0 0 -.953l-14.622 -8.419a.7 .7 0 0 0 -1.05 .607l0 -.001"/><path d="M15 9l-10.5 11.5"/><path d="M4.5 3.5l10.5 11.5"/></symbol>
+    <symbol id="i-apple" viewBox="0 0 24 24"><path d="M8.286 7.008c-3.216 0 -4.286 3.23 -4.286 5.92c0 3.229 2.143 8.072 4.286 8.072c1.165 -.05 1.799 -.538 3.214 -.538c1.406 0 1.607 .538 3.214 .538s4.286 -3.229 4.286 -5.381c-.03 -.011 -2.649 -.434 -2.679 -3.23c-.02 -2.335 2.589 -3.179 2.679 -3.228c-1.096 -1.606 -3.162 -2.113 -3.75 -2.153c-1.535 -.12 -3.032 1.077 -3.75 1.077c-.729 0 -2.036 -1.077 -3.214 -1.077"/><path d="M12 4a2 2 0 0 0 2 -2a2 2 0 0 0 -2 2"/></symbol>
+    <symbol id="i-car" viewBox="0 0 24 24"><path d="M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M15 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17h-2v-6l2 -5h9l4 5h1a2 2 0 0 1 2 2v4h-2m-4 0h-6m-6 -6h15m-6 0v-5"/></symbol>
+    <symbol id="i-truck" viewBox="0 0 24 24"><path d="M5 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M15 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M5 17h-2v-11a1 1 0 0 1 1 -1h9v12m-4 0h6m4 0h2v-6h-8m0 -5h5l3 5"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M3 19a9 9 0 0 1 9 0a9 9 0 0 1 9 0"/><path d="M3 6a9 9 0 0 1 9 0a9 9 0 0 1 9 0"/><path d="M3 6l0 13"/><path d="M12 6l0 13"/><path d="M21 6l0 13"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><path d="M15 10l4.553 -2.276a1 1 0 0 1 1.447 .894v6.764a1 1 0 0 1 -1.447 .894l-4.553 -2.276v-4"/><path d="M3 8a2 2 0 0 1 2 -2h8a2 2 0 0 1 2 2v8a2 2 0 0 1 -2 2h-8a2 2 0 0 1 -2 -2l0 -8"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 19l16 0"/><path d="M4 15l4 -6l4 2l4 -5l4 4"/></symbol>
+    <symbol id="i-live" viewBox="0 0 24 24"><path d="M18.364 19.364a9 9 0 1 0 -12.728 0"/><path d="M15.536 16.536a5 5 0 1 0 -7.072 0"/><path d="M11 13a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/></symbol>
+    <symbol id="i-offline" viewBox="0 0 24 24"><path d="M12 18l.01 0"/><path d="M9.172 15.172a4 4 0 0 1 5.656 0"/><path d="M6.343 12.343a7.963 7.963 0 0 1 3.864 -2.14m4.163 .155a7.965 7.965 0 0 1 3.287 2"/><path d="M3.515 9.515a12 12 0 0 1 3.544 -2.455m3.101 -.92a12 12 0 0 1 10.325 3.374"/><path d="M3 3l18 18"/></symbol>
+    <symbol id="i-wheel" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 18 0a9 9 0 1 0 -18 0"/><path d="M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M12 14l0 7"/><path d="M10 12l-6.75 -2"/><path d="M14 12l6.75 -2"/></symbol>
+    <symbol id="i-school" viewBox="0 0 24 24"><path d="M22 9l-10 -4l-10 4l10 4l10 -4v6"/><path d="M6 10.6v5.4a6 3 0 0 0 12 0v-5.4"/></symbol>
+    <symbol id="i-mail" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2 -2h14a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-14a2 2 0 0 1 -2 -2v-10"/><path d="M3 7l9 6l9 -6"/></symbol>
+  </svg>
+
+  <div class="wrap">
+    <header class="top">
+      <a class="brand" href="/">
+        <img src="/static/logo.webp" width="46" height="46" alt="">
+        <span dir="ltr">Code Boujida</span>
+      </a>
+      <a class="pill" href="#download">حمّل التطبيق</a>
+    </header>
+
+    <main>
+      <section class="hero">
+        <div>
+          <span class="eyebrow"><span dir="ltr">Auto École Boujida</span> · آسفي</span>
+          <h1>تحضّر لامتحان <span class="hl">رخصة السياقة</span> <span class="nw">من هاتفك</span></h1>
+          <p class="lead">
+            سلاسل امتحان بنفس شكل الامتحان الرسمي، ودروس مشروحة بالدارجة.
+            التطبيق يشتغل بدون أنترنيت بعد التحميل الأول.
+          </p>
+
+          <div class="stores">
+            <a class="store" href="https://play.google.com/store/apps/details?id=com.codeboujida.app" rel="noopener" aria-label="حمّل Code Boujida من Google Play">
+              <svg class="i" aria-hidden="true"><use href="#i-play"/></svg>
+              <span><small>احصل عليه من</small><b dir="ltr">Google Play</b></span>
+            </a>
+            <a class="store" href="https://apps.apple.com/ma/app/code-boujida/id6814231359" rel="noopener" aria-label="حمّل Code Boujida من App Store">
+              <svg class="i" aria-hidden="true"><use href="#i-apple"/></svg>
+              <span><small>حمّله من</small><b dir="ltr">App Store</b></span>
+            </a>
+          </div>
+
+          <ul class="facts">
+            <li><b>40</b> سؤالاً في كل سلسلة</li>
+            <li>الأصناف <b dir="ltr">A · B · C · D</b></li>
+            <li>بالدارجة المغربية</li>
+          </ul>
+
+          <p class="fr"><span lang="fr" dir="ltr">Préparez l’examen du code de la route au Maroc — séries et cours en darija, même sans Internet.</span></p>
+        </div>
+
+        <div class="phone-wrap">
+          <div class="phone">
+            <img src="/static/app-home.webp" width="560" height="1154" fetchpriority="high"
+                 alt="الصفحة الرئيسية لتطبيق Code Boujida: سلاسل الامتحان، الدروس التطبيقية، الأصناف A وC وD، الدروس النظرية وحجز حصة سياقة">
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="road" aria-hidden="true"></div>
+
+  <div class="wrap">
+    <section class="features" aria-labelledby="features-title">
+      <h2 id="features-title">كل ما تحتاجه لامتحان الكود</h2>
+      <p class="section-sub">من إعداد مدرسة تعليم السياقة بوجيدة، ويُحدَّث باستمرار بمحتوى جديد.</p>
+
+      <div class="grid">
+        <article class="card c-blue">
+          <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-car"/></svg></div>
+          <h3>سلاسل الامتحان</h3>
+          <p>40 سؤالاً في كل سلسلة بنفس شكل الامتحان الرسمي، مع النتيجة ومراجعة كل سؤال بالتصحيح المكتوب والمسموع.</p>
+        </article>
+        <!-- Titles, order and icons follow the app's home screen: there
+             «الدروس التطبيقية» is the road rules + signs (and the vehicle
+             videos), «الدروس النظرية» the driving videos. -->
+        <article class="card c-yellow">
+          <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-wheel"/></svg></div>
+          <h3>الدروس التطبيقية</h3>
+          <p>قواعد السير وعلامات الطريق مشروحة بالدارجة، بالصورة والشرح، مع فيديوهات المركبة.</p>
+        </article>
+        <article class="card c-green">
+          <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-truck"/></svg></div>
+          <h3>حسب صنف الرخصة</h3>
+          <p>الصنف B للسيارة، A للدراجة النارية، C للشاحنة و D للحافلة. كل صنف بسلاسله الخاصة.</p>
+        </article>
+        <article class="card c-blue">
+          <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg></div>
+          <h3>الدروس النظرية</h3>
+          <p>فيديوهات السياقة العملية، مشروحة خطوة بخطوة.</p>
+        </article>
+        <article class="card c-yellow">
+          <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-chart"/></svg></div>
+          <h3>تقدّمي</h3>
+          <p>نسبة النجاح، عدد المحاولات وأضعف السلاسل عندك، باش تعرف فين خاصك تزيد تتدرّب.</p>
+        </article>
+        <article class="card c-green">
+          <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-live"/></svg></div>
+          <h3>البث المباشر</h3>
+          <p>حصص مباشرة مع الأستاذ في موعد يومي ثابت، مع تنبيه في هاتفك عند بداية الحصة.</p>
+        </article>
+        <article class="card c-blue">
+          <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-offline"/></svg></div>
+          <h3>بدون أنترنيت</h3>
+          <p>السلاسل والدروس تبقى محفوظة في هاتفك بعد التحميل الأول. الفيديوهات وحدها كتحتاج أنترنيت.</p>
+        </article>
+        <article class="card c-green">
+          <div class="ic"><svg class="i" aria-hidden="true"><use href="#i-school"/></svg></div>
+          <h3>حجز حصة سياقة</h3>
+          <p>اختر مدينتك وتواصل مباشرة مع المدرسة لبدء التسجيل.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="cta" id="download" aria-labelledby="download-title">
+      <img src="/static/logo.webp" width="92" height="92" alt="شعار Auto École Boujida" loading="lazy">
+      <h2 id="download-title">ابدأ التحضير اليوم</h2>
+      <p>حمّل <span dir="ltr">Code Boujida</span> وتدرّب على امتحان الكود في أي وقت وفي أي مكان.</p>
+      <div class="stores">
+        <a class="store" href="https://play.google.com/store/apps/details?id=com.codeboujida.app" rel="noopener" aria-label="حمّل Code Boujida من Google Play">
+          <svg class="i" aria-hidden="true"><use href="#i-play"/></svg>
+          <span><small>احصل عليه من</small><b dir="ltr">Google Play</b></span>
+        </a>
+        <a class="store" href="https://apps.apple.com/ma/app/code-boujida/id6814231359" rel="noopener" aria-label="حمّل Code Boujida من App Store">
+          <svg class="i" aria-hidden="true"><use href="#i-apple"/></svg>
+          <span><small>حمّله من</small><b dir="ltr">App Store</b></span>
+        </a>
+      </div>
+      <p class="where">متوفّر حالياً في المغرب.</p>
+    </section>
+  </div>
+
+  <footer>
+    <div class="wrap foot">
+      <span>© <span dir="ltr">Code Boujida — Auto École Boujida, Safi</span></span>
+      <nav aria-label="روابط">
+        <a href="/legal/privacy.html">سياسة الخصوصية</a>
+        <a href="/legal/account-deletion.html">حذف الحساب</a>
+        <a class="mail" href="mailto:boujidamoad1996@gmail.com">
+          <svg class="i" aria-hidden="true"><use href="#i-mail"/></svg>
+          <span dir="ltr">boujidamoad1996@gmail.com</span>
+        </a>
+      </nav>
+    </div>
+  </footer>
+</body>
+</html>
