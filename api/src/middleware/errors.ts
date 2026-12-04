@@ -65,6 +65,16 @@ export const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     res.status(400).json({ error: "Invalid JSON body" });
     return;
   }
+  // Over express.json's 1 MB limit — in practice a pasted allowlist of some
+  // 60,000+ numbers. Without this it fell through to a bare 500.
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    (err as { type?: string }).type === "entity.too.large"
+  ) {
+    res.status(413).json({ error: "Request too large: send the list in two parts" });
+    return;
+  }
   if (
     typeof err === "object" &&
     err !== null &&

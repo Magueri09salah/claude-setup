@@ -52,6 +52,9 @@ function termLabel(
  */
 const PAGE_SIZE = 100;
 
+/** Invalid entries listed by name after an add; the rest are only counted. */
+const INVALID_SHOWN = 200;
+
 interface AddResult {
   added: string[];
   invalid: string[];
@@ -592,12 +595,28 @@ export function AllowlistPage() {
               </Group>
               {result.invalid.length > 0 && (
                 <Alert variant="light" color="red">
+                  {/* A whole pasted list can be thousands of lines: show the
+                      first ones, count the rest, keep the dialog usable. */}
                   <Text size="xs" dir="ltr" ta="left">
-                    {result.invalid.join(" · ")}
+                    {result.invalid.slice(0, INVALID_SHOWN).join(" · ")}
                   </Text>
+                  {result.invalid.length > INVALID_SHOWN && (
+                    <Text size="xs" mt={4}>
+                      و {result.invalid.length - INVALID_SHOWN} أخرى غير صالحة
+                    </Text>
+                  )}
                 </Alert>
               )}
             </Stack>
+          )}
+
+          {/* No cap on the list any more (2026-12-04): thousands of numbers
+              take several seconds, and a silent spinner looks frozen. */}
+          {saving && (
+            <Text size="sm" c="dimmed">
+              جارٍ إضافة الأرقام… القوائم الطويلة قد تستغرق دقيقة أو أكثر، لا
+              تغلق هذه النافذة.
+            </Text>
           )}
 
           <Group justify="flex-end">

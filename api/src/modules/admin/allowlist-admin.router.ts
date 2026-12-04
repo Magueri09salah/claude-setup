@@ -18,7 +18,10 @@ export const allowlistRouter = Router();
 const addSchema = z.strictObject({
   // One per line / comma — the admin pastes a list from WhatsApp. Spaces may
   // be formatting inside a number ("+212 637-828163"): see splitPhoneList.
-  phones: z.string().min(1).max(20_000),
+  // NO cap on how many numbers (owner request 2026-12-04: paste the whole
+  // list at once; it used to stop at 500). This size bound only sits just
+  // under express.json's 1 MB body limit (index.ts) — some 60,000 numbers.
+  phones: z.string().min(1).max(1_000_000),
   note: z.string().trim().max(200).optional(),
 });
 
@@ -63,7 +66,9 @@ allowlistRouter.post("/allowlist", async (req, res) => {
   // splitPhoneList.
   const raw = splitPhoneList(input.phones);
   if (raw.length === 0) throw new ApiError(400, "No phone numbers provided");
-  if (raw.length > 500) throw new ApiError(400, "Max 500 numbers per request");
+  // One number at a time, a few ms each: a list of thousands takes seconds,
+  // well inside nginx's 600s proxy timeout. If the page is closed mid-way,
+  // what was added stays added, and pasting again only reports duplicates.
 
   const added: string[] = [];
   const invalid: string[] = [];
