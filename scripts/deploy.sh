@@ -76,10 +76,18 @@ log "Installing admin dependencies"
 npm ci
 
 log "Building admin panel"
-# Vite inlines VITE_API_URL and the /admin base path at THIS moment — a config
-# change only takes effect through a rebuild.
+# Vite inlines VITE_API_URL and the panel's path (PANEL_PATH in admin/.env,
+# default /admin/) at THIS moment — a config change only takes effect through
+# a rebuild.
 npm run build
 [ -f "$ADMIN_DIR/dist/index.html" ] || fail "Build produced no dist/index.html"
+
+# Read the path back from what was actually built — e.g.
+# src="/admin/assets/index-abc.js" — rather than parsing admin/.env, so the
+# check below tests the real thing. `|| true`: no match must not trip set -e.
+PANEL_ASSET="$(grep -o 'src="/[^"]*assets/[^"]*\.js"' "$ADMIN_DIR/dist/index.html" \
+  | head -1 | sed -e 's/^src="//' -e 's/"$//' || true)"
+PANEL_BASE="${PANEL_ASSET%%assets/*}"
 
 # nginx serves these files directly; it needs no reload for a content change.
 
@@ -113,7 +121,21 @@ else
   fail "API did not respond at $HEALTH_URL — check: pm2 logs codeboujida-api --lines 50"
 fi
 
+# The panel's path lives in two places that must agree: admin/.env (baked in
+# by the build above) and the live nginx config (edited by hand). If they
+# differ the panel loads blank. A warning, not a failure: when the path is
+# changed, this deploy necessarily runs before nginx is edited.
+log "Checking nginx serves the panel at its path"
+if [ -n "$PANEL_ASSET" ] && curl -fsS --max-time 10 -o /dev/null "https://codeboujida.com$PANEL_ASSET"; then
+  echo "  OK"
+else
+  echo ""
+  echo "WARNING: the panel's files are not reachable under https://codeboujida.com${PANEL_BASE:-/?/}"
+  echo "         nginx's three panel blocks must use the same path as PANEL_PATH"
+  echo "         in admin/.env (see DEPLOY.md, \"Hide the panel's address\")."
+fi
+
 log "Deploy complete"
 echo "  Site:  https://codeboujida.com"
-echo "  Panel: https://codeboujida.com/admin"
+echo "  Panel: https://codeboujida.com${PANEL_BASE:-/admin/}"
 echo "  API:   https://codeboujida.com/api/health"
