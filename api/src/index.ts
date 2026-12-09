@@ -16,6 +16,7 @@ import { mockPayRouter } from "./modules/payments/mockpay.router";
 import { paymentsRouter } from "./modules/payments/payments.router";
 import { paymentProvider } from "./modules/payments/providers";
 import { webhookRouter } from "./modules/payments/webhook.router";
+import { appVersionRouter } from "./modules/settings/app-version.router";
 import { storage } from "./storage";
 import { localMediaRouter } from "./storage/local";
 
@@ -59,6 +60,7 @@ if (env.PAYMENTS_ENABLED) {
 }
 app.use("/lives", livesRouter);
 app.use("/devices", devicesRouter);
+app.use("/app-version", appVersionRouter);
 // Static pages (privacy policy) — hostable on the domain.
 app.use("/legal", express.static(path.resolve(process.cwd(), "public")));
 if (storage.kind === "local") {

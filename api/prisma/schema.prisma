@@ -419,6 +419,14 @@ model AppSettings {
   // request 2026-09-26). null = the app falls back to the picture bundled in
   // the binary, which is what a fresh install shows before its first sync.
   logoKey         String?
+  // «يوجد تحديث جديد» (owner request 2026-12-09): an app OLDER than this
+  // version is blocked behind a full-screen "update from the store" page.
+  // One per platform, because the two stores approve a release on different
+  // days — blocking iPhones on a version Apple is still reviewing would leave
+  // them nothing to update to. null = no minimum. Plain "1.0.2" form.
+  // Only apps from 1.0.2 on carry the check.
+  minAppVersionAndroid String?
+  minAppVersionIos     String?
   updatedAt       DateTime @updatedAt
 }
 

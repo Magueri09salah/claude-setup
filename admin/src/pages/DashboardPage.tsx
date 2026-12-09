@@ -5,10 +5,12 @@ import {
   FileInput,
   Group,
   Image,
+  Modal,
   SimpleGrid,
   Stack,
   Table,
   Text,
+  TextInput,
   Title,
 } from "@mantine/core";
 import {
@@ -16,6 +18,7 @@ import {
   IconBroadcast,
   IconCash,
   IconChecklist,
+  IconDeviceMobile,
   IconPhoto,
   IconStar,
   IconUsers,
@@ -167,6 +170,130 @@ function LogoCard() {
   );
 }
 
+interface VersionSettings {
+  minAppVersionAndroid: string | null;
+  minAppVersionIos: string | null;
+}
+
+const VERSION_SHAPE = /^\d{1,4}(\.\d{1,4}){0,2}$/;
+
+/**
+ * «يوجد تحديث جديد»: any phone with an app OLDER than the version set here is
+ * blocked behind a full-screen "update from the store" page. One box per
+ * store, because they approve on different days — set a platform's minimum
+ * only once that version is LIVE on its store. Only apps from 1.0.2 on carry
+ * the check, so it can never reach a phone still on 1.0.1.
+ */
+function AppVersionCard() {
+  const [android, setAndroid] = useState("");
+  const [ios, setIos] = useState("");
+  const [saved, setSaved] = useState<VersionSettings | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api<{ settings: VersionSettings }>("/admin/app-settings")
+      .then((r) => {
+        setSaved(r.settings);
+        setAndroid(r.settings.minAppVersionAndroid ?? "");
+        setIos(r.settings.minAppVersionIos ?? "");
+      })
+      .catch(notifyError);
+  }, []);
+
+  const androidBad = android.trim() !== "" && !VERSION_SHAPE.test(android.trim());
+  const iosBad = ios.trim() !== "" && !VERSION_SHAPE.test(ios.trim());
+  const changed =
+    saved !== null &&
+    (android.trim() !== (saved.minAppVersionAndroid ?? "") ||
+      ios.trim() !== (saved.minAppVersionIos ?? ""));
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api<{ settings: VersionSettings }>("/admin/app-version", {
+        method: "PUT",
+        json: { android: android.trim(), ios: ios.trim() },
+      });
+      setSaved(r.settings);
+      setConfirming(false);
+      notifySuccess("تم الحفظ", "يُطبَّق على الهواتف خلال دقيقة تقريباً");
+    } catch (e) {
+      notifyError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card padding="lg">
+      <Group gap="xs" mb={4}>
+        <IconDeviceMobile size={18} stroke={1.75} />
+        <Text fw={700}>إصدار التطبيق الأدنى</Text>
+      </Group>
+      <Text size="xs" c="dimmed" mb="md">
+        كل هاتف بإصدار أقدم من الرقم المكتوب تظهر له صفحة «يوجد تحديث جديد» ولا
+        يستطيع استعمال التطبيق حتى يحدّثه من المتجر. اكتب رقم المنصة فقط بعد أن
+        يصبح ذلك الإصدار منشوراً في متجرها. فارغ = بدون حد. يعمل ابتداءً من
+        الإصدار 1.0.2.
+      </Text>
+
+      <Group align="flex-end" wrap="wrap" gap="md">
+        <TextInput
+          label="Android"
+          placeholder="مثال: 1.0.2"
+          value={android}
+          onChange={(e) => setAndroid(e.currentTarget.value)}
+          error={androidBad ? "مثال: 1.0.2" : undefined}
+          dir="ltr"
+          w={160}
+        />
+        <TextInput
+          label="iPhone"
+          placeholder="مثال: 1.0.2"
+          value={ios}
+          onChange={(e) => setIos(e.currentTarget.value)}
+          error={iosBad ? "مثال: 1.0.2" : undefined}
+          dir="ltr"
+          w={160}
+        />
+        <Button
+          disabled={!changed || androidBad || iosBad}
+          onClick={() => setConfirming(true)}
+        >
+          حفظ
+        </Button>
+      </Group>
+
+      <Modal
+        opened={confirming}
+        onClose={() => setConfirming(false)}
+        title="تأكيد الإصدار الأدنى"
+        centered
+      >
+        <Stack>
+          <Text size="sm">
+            Android: {android.trim() || "بدون حد"} — iPhone:{" "}
+            {ios.trim() || "بدون حد"}
+          </Text>
+          <Text size="sm">
+            كل هاتف بإصدار أقدم سيُطلب منه التحديث ولن يستطيع استعمال التطبيق
+            قبل ذلك. تأكد أن هذا الإصدار منشور فعلاً في المتجر.
+          </Text>
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setConfirming(false)}>
+              إلغاء
+            </Button>
+            <Button loading={busy} onClick={() => void save()}>
+              تأكيد
+            </Button>
+          </Group>
+        </Stack>
+      </Modal>
+    </Card>
+  );
+}
+
 export function DashboardPage() {
   const [stats, setStats] = useState<DashboardStats | null>(null);
 
@@ -184,6 +311,7 @@ export function DashboardPage() {
       </div>
 
       <LogoCard />
+      <AppVersionCard />
 
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
         <Stat

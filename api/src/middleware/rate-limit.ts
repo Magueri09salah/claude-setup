@@ -28,6 +28,19 @@ export const guestRateLimit = rateLimit({
   message: { error: "Too many requests, try again in a minute" },
 });
 
+/**
+ * GET /app-version — asked by every phone at launch and when it comes back to
+ * the screen (at most once a minute each), signed in or not. Same generous
+ * per-IP figure as guests, for the same reason: a whole school on one Wi-Fi.
+ */
+export const appVersionRateLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests, try again in a minute" },
+});
+
 /** Stricter cap for the one guest route that WRITES (the push token). */
 export const guestWriteRateLimit = rateLimit({
   windowMs: 60_000,

@@ -15,6 +15,7 @@ import { SafeAreaProvider } from "react-native-safe-area-context";
 import { AuthProvider, useAuth } from "@/auth/AuthContext";
 import { migrate } from "@/db";
 import { colors } from "@/theme/tokens";
+import { UpdateGate } from "@/update/UpdateGate";
 
 // LAYOUT DIRECTION IS LOCKED TO LTR — at import time, before any view exists.
 //
@@ -80,19 +81,25 @@ function Gate() {
   // by itself, which is why no auth screen navigates to home and no sign-out
   // path navigates to the login screen.
   return (
-    <Stack
-      screenOptions={{
-        headerShown: false,
-        contentStyle: { backgroundColor: colors.bg },
-      }}
-    >
-      <Stack.Protected guard={!!user}>
-        <Stack.Screen name="(main)" />
-      </Stack.Protected>
-      <Stack.Protected guard={!user}>
-        <Stack.Screen name="(auth)" />
-      </Stack.Protected>
-    </Stack>
+    <>
+      <Stack
+        screenOptions={{
+          headerShown: false,
+          contentStyle: { backgroundColor: colors.bg },
+        }}
+      >
+        <Stack.Protected guard={!!user}>
+          <Stack.Screen name="(main)" />
+        </Stack.Protected>
+        <Stack.Protected guard={!user}>
+          <Stack.Screen name="(auth)" />
+        </Stack.Protected>
+      </Stack>
+      {/* «يوجد تحديث جديد» — covers everything, signed in or not, when the
+          panel's minimum version is above this app's. Renders nothing
+          otherwise (and on any network failure). */}
+      <UpdateGate />
+    </>
   );
 }
 

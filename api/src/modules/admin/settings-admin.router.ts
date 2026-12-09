@@ -5,6 +5,7 @@ import { ApiError } from "../../middleware/errors";
 import { prisma } from "../../prisma";
 import { storage } from "../../storage";
 import { normalizePhone, isValidMoroccanMobile } from "../premium/phone";
+import { forgetAppVersionCache } from "../settings/app-version.router";
 import { getAppSettings, toSupportInfo } from "../settings/settings.service";
 
 // App-wide settings. Mounted under the ADMIN role guard.
@@ -103,6 +104,49 @@ settingsAdminRouter.delete("/app-logo", async (_req, res) => {
     data: { logoKey: null },
   });
   res.json({ settings, logoUrl: null });
+});
+
+// "1.0.2" — up to three numbers. Empty = no minimum. Anything looser would
+// be compared by the app in ways the owner did not mean ("1.0.2b").
+const appVersion = z
+  .string()
+  .trim()
+  .max(20)
+  .refine((v) => v === "" || /^\d{1,4}(\.\d{1,4}){0,2}$/.test(v), {
+    message: "رقم إصدار غير صالح — مثال: 1.0.2",
+  })
+  .transform((v) => (v === "" ? null : v));
+
+const appVersionSchema = z.strictObject({
+  android: appVersion,
+  ios: appVersion,
+});
+
+/**
+ * «يوجد تحديث جديد»: the minimum app version per platform. Blocks every
+ * older phone behind an "update from the store" page, so it is audited.
+ */
+settingsAdminRouter.put("/app-version", async (req, res) => {
+  const input = appVersionSchema.parse(req.body);
+  await getAppSettings(); // guarantees the singleton exists
+  const settings = await prisma.appSettings.update({
+    where: { id: 1 },
+    data: {
+      minAppVersionAndroid: input.android,
+      minAppVersionIos: input.ios,
+    },
+  });
+  forgetAppVersionCache();
+  await prisma.auditLog.create({
+    data: {
+      adminId: req.auth!.userId,
+      action: "set_min_app_version",
+      targetType: "app_settings",
+      targetId: "1",
+      detail: `android ${input.android ?? "none"}, ios ${input.ios ?? "none"}`,
+    },
+  });
+  res.json({ settings });
 });
 
 settingsAdminRouter.put("/app-settings", async (req, res) => {
