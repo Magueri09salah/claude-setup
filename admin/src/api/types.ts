@@ -135,6 +135,13 @@ export interface AdminUser {
    * column and only has the old one-way hash.
    */
   resetDigits: string | null;
+  /** How the account signs in (2026-12-09): any mix of the three. */
+  hasPassword: boolean;
+  googleLinked: boolean;
+  googleEmail: string | null;
+  appleLinked: boolean;
+  /** May be an Apple "Hide My Email" relay address. */
+  appleEmail: string | null;
 }
 
 export type LivePlatform = "YOUTUBE" | "FACEBOOK" | "INSTAGRAM" | "TIKTOK";

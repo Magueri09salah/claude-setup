@@ -18,11 +18,16 @@
         "androidInterstitialUnitId": "ca-app-pub-7655131518793372/1398239892",
         "iosInterstitialUnitId": "ca-app-pub-7655131518793372/4478716260",
         "forceTestAds": false
+      },
+      "googleSignIn": {
+        "webClientId": "128782870927-pq4cghmd0j0ifhjuoe6if85klm23pc6c.apps.googleusercontent.com",
+        "iosClientId": "128782870927-sq1p39gmibl58noq6ga5p87fi3t679v6.apps.googleusercontent.com"
       }
     },
     "ios": {
       "icon": "./assets/images/app-icon-ios.png",
       "bundleIdentifier": "com.codeboujida.app",
+      "usesAppleSignIn": true,
       "supportsTablet": false,
       "config": {
         "usesNonExemptEncryption": false
@@ -98,7 +103,8 @@
             "extraProguardRules": "-keep class expo.modules.notifications.** { *; }"
           }
         }
-      ]
+      ],
+      "expo-apple-authentication"
     ],
     "experiments": {
       "typedRoutes": false,

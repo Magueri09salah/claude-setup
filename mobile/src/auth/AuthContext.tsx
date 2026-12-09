@@ -3,13 +3,14 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { router } from "expo-router";
 import { Alert } from "react-native";
 import {
   api,
+  ApiError,
   clearSession,
   getRefreshToken,
   hydrateSession,
@@ -18,23 +19,52 @@ import {
   updateStoredUser,
   type SessionUser,
 } from "../api/client";
-import type { LoginResponse } from "../api/types";
+import type {
+  LinkResult,
+  LoginResponse,
+  SocialProvider,
+  SocialSignInResponse,
+} from "../api/types";
 import { registerPushToken, unregisterPushToken } from "../notifications/push";
 import { pushAttempts } from "../quiz/pushAttempts";
 import { lockPremiumContent, requestSync } from "../sync/engine";
+import { getAppleCredential, getGoogleIdToken } from "./social";
 
-// GUEST MODE (owner decision 2026-11-12): `user === null` no longer means "show
-// the login screen". The app opens on home for everyone; an account is asked
-// for only when a guest taps something paid (or asks for driving lessons).
+// SIGN-IN FIRST (owner decision 2026-12-09, undoing the 2026-11-12 guest mode):
+// `user === null` means the root layout shows the sign-in screens and nothing
+// else. Three ways to create an account — the register form, Google + phone,
+// Apple + phone (iPhone) — and each account signs in the way it was created.
+
+/**
+ * A Google/Apple sign-in the server did not know yet (API social.service).
+ *
+ * - `linkPhone === null`: the phone step (/complete) is next.
+ * - `linkPhone` set: the number typed there already had an account. The login
+ *   screen opens with it filled in, and signing in to that account ONCE —
+ *   password, or a Google/Apple it already has — links this provider to it.
+ *   Never on the number alone: anyone can type anyone's number.
+ *
+ * Memory only: the server's token behind it dies after 30 minutes anyway.
+ */
+export interface PendingSocial {
+  provider: SocialProvider;
+  email: string | null;
+  signupToken: string;
+  linkPhone: string | null;
+}
+
+export type SocialOutcome = "signed_in" | "needs_phone" | "cancelled";
+
+/** POST /auth/social/complete refused the number: it already has an account. */
+export const PHONE_TAKEN = "PHONE_TAKEN";
+/** The pending sign-in is too old — start again from the Google/Apple button. */
+export const SIGNUP_EXPIRED = "SIGNUP_EXPIRED";
 
 interface AuthValue {
-  /** null = a guest. */
   user: SessionUser | null;
   hydrated: boolean;
   // Candidates sign in with their phone; the API accepts a username or email
   // in the same field, which is what keeps the seeded admin working.
-  // Both resolve to the account, so the screen can tell whether the allowlist
-  // already opened it and route on from there.
   login: (identifier: string, password: string) => Promise<SessionUser>;
   register: (
     username: string,
@@ -42,19 +72,55 @@ interface AuthValue {
     password: string,
     cinLast3: string,
   ) => Promise<SessionUser>;
+  signInWithGoogle: () => Promise<SocialOutcome>;
+  signInWithApple: () => Promise<SocialOutcome>;
+  pending: PendingSocial | null;
+  /** The phone step. Throws ApiError code PHONE_TAKEN / SIGNUP_EXPIRED. */
+  completeSocialSignup: (phone: string) => Promise<SessionUser>;
+  cancelPending: () => void;
+  /** «إضافة كلمة مرور» for a Google/Apple account that has none. */
+  addPassword: (password: string, cinLast3: string) => Promise<SessionUser>;
   logout: () => Promise<void>;
   // The account was just DELETED server-side: drop it from this phone without
   // asking the server anything.
   forgetDeletedAccount: () => Promise<void>;
-  // Re-fetch the current user (premium may have flipped after a payment).
+  // Re-fetch the current user (premium may have flipped since).
   refreshUser: () => Promise<SessionUser | null>;
 }
 
 const AuthContext = createContext<AuthValue | null>(null);
 
+const PROVIDER_NAME: Record<SocialProvider, string> = { google: "Google", apple: "Apple" };
+
+function announceLink(link: LinkResult, provider: SocialProvider): void {
+  const name = PROVIDER_NAME[provider];
+  if (link === "linked" || link === "already_linked") {
+    Alert.alert(
+      "تم الربط",
+      `أصبح حساب ${name} مرتبطاً بحسابك — يمكنك من الآن الدخول به بضغطة واحدة.`,
+    );
+    return;
+  }
+  Alert.alert(
+    `لم يتم ربط ${name}`,
+    link === "other_account"
+      ? `حسابك مرتبط من قبل بحساب ${name} آخر.`
+      : link === "taken"
+        ? `حساب ${name} هذا مرتبط بحساب آخر.`
+        : `انتهت مدة الطلب. سجّل الدخول عبر ${name} من جديد لربطه بحسابك.`,
+  );
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const [pending, setPending] = useState<PendingSocial | null>(null);
+  // Read inside callbacks without re-creating them on every change.
+  const pendingRef = useRef<PendingSocial | null>(null);
+  const updatePending = useCallback((next: PendingSocial | null) => {
+    pendingRef.current = next;
+    setPending(next);
+  }, []);
 
   useEffect(() => {
     hydrateSession()
@@ -63,17 +129,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .finally(() => setHydrated(true));
   }, []);
 
-  // The server ended the session (the stored tokens are already cleared). The
-  // phone carries on as a guest — but it must not keep the account's paid
-  // content, and whatever screen was open may be a paid series or video, so
-  // it goes back to the tab it came from. Before guest mode, Stack.Protected
-  // did both by swapping the whole app for the login screen.
+  // The server ended the session (the stored tokens are already cleared).
+  // Setting user to null is enough to put the sign-in screen up (root layout);
+  // the alert says why.
   useEffect(
     () =>
       onSessionEnded((reason) => {
         setUser(null);
-        becomeGuest();
-        if (router.canDismiss()) router.dismissAll();
+        leaveAccount();
         Alert.alert(
           "تم تسجيل خروجك",
           // Only one phone can hold a candidate account (2026-11-02), and
@@ -83,33 +146,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             : reason === "bound"
               ? "هذا الحساب مرتبط بهاتف آخر."
               : "انتهت جلستك. سجّل الدخول من جديد للوصول إلى حسابك.",
-          [
-            { text: "لاحقاً", style: "cancel" },
-            { text: "تسجيل الدخول", onPress: () => router.push("/login") },
-          ],
         );
       }),
     [],
   );
 
-  const signedIn = useCallback(async (res: LoginResponse) => {
-    await storeSession(res.user, res.accessToken, res.refreshToken);
-    setUser(res.user);
-    // Moves this phone's push token from the guest list to the account.
-    void registerPushToken();
-    // The guest manifest is on the phone; an account the allowlist already
-    // opened changes the etag, and this fetches what it unlocked.
-    requestSync();
-    // Results taken as a guest go up with the new account.
-    void pushAttempts();
-    return res.user;
-  }, []);
+  const signedIn = useCallback(
+    async (res: LoginResponse) => {
+      // Captured BEFORE it is cleared: the link alert names the provider.
+      const linking = pendingRef.current;
+      await storeSession(res.user, res.accessToken, res.refreshToken);
+      updatePending(null);
+      setUser(res.user);
+      void registerPushToken();
+      // An account the allowlist already opened changes the manifest etag,
+      // and this fetches what it unlocked.
+      requestSync();
+      // Results saved on this phone while signed out go up with the account.
+      void pushAttempts();
+      if (res.link && linking) announceLink(res.link, linking.provider);
+      return res.user;
+    },
+    [updatePending],
+  );
+
+  /** The pending sign-in's token, but only while it is waiting to be LINKED. */
+  const linkToken = () =>
+    pendingRef.current?.linkPhone ? pendingRef.current.signupToken : undefined;
 
   const login = useCallback(
     async (identifier: string, password: string) => {
+      const token = linkToken();
       const res = await api<LoginResponse>("/auth/login", {
         method: "POST",
-        json: { identifier, password },
+        json: { identifier, password, ...(token ? { linkToken: token } : {}) },
       });
       return signedIn(res);
     },
@@ -127,10 +197,95 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         method: "POST",
         json: { username, phone, password, cinLast3 },
       });
+      // A form account is unrelated to whatever Google/Apple was pending.
+      updatePending(null);
       return signedIn(res);
     },
-    [signedIn],
+    [signedIn, updatePending],
   );
+
+  const afterSocial = useCallback(
+    async (res: SocialSignInResponse): Promise<SocialOutcome> => {
+      if (res.status === "signed_in") {
+        await signedIn(res);
+        return "signed_in";
+      }
+      // A new pending sign-in replaces any older one, including one that was
+      // waiting to be linked: the person has moved on to another account.
+      updatePending({
+        provider: res.provider,
+        email: res.email,
+        signupToken: res.signupToken,
+        linkPhone: null,
+      });
+      return "needs_phone";
+    },
+    [signedIn, updatePending],
+  );
+
+  const signInWithGoogle = useCallback(async (): Promise<SocialOutcome> => {
+    const idToken = await getGoogleIdToken();
+    if (!idToken) return "cancelled";
+    const token = linkToken();
+    const res = await api<SocialSignInResponse>("/auth/google", {
+      method: "POST",
+      json: { idToken, ...(token ? { linkToken: token } : {}) },
+    });
+    return afterSocial(res);
+  }, [afterSocial]);
+
+  const signInWithApple = useCallback(async (): Promise<SocialOutcome> => {
+    const cred = await getAppleCredential();
+    if (!cred) return "cancelled";
+    const token = linkToken();
+    const res = await api<SocialSignInResponse>("/auth/apple", {
+      method: "POST",
+      json: {
+        identityToken: cred.identityToken,
+        authorizationCode: cred.authorizationCode,
+        nonce: cred.nonce,
+        fullName: cred.fullName,
+        ...(token ? { linkToken: token } : {}),
+      },
+    });
+    return afterSocial(res);
+  }, [afterSocial]);
+
+  const completeSocialSignup = useCallback(
+    async (phone: string) => {
+      const current = pendingRef.current;
+      if (!current) throw new ApiError(401, "انتهت مدة الطلب — أعد المحاولة", SIGNUP_EXPIRED);
+      try {
+        const res = await api<SocialSignInResponse>("/auth/social/complete", {
+          method: "POST",
+          json: { signupToken: current.signupToken, phone },
+        });
+        if (res.status !== "signed_in") throw new ApiError(500, "Unexpected answer");
+        return await signedIn(res);
+      } catch (e) {
+        if (e instanceof ApiError && e.code === PHONE_TAKEN) {
+          // Keep the Google/Apple identity, now waiting to be linked.
+          updatePending({ ...current, linkPhone: phone });
+        }
+        // SIGNUP_EXPIRED leaves `pending` alone on purpose: the phone step
+        // stays up to say what happened; its back arrow cancels.
+        throw e;
+      }
+    },
+    [signedIn, updatePending],
+  );
+
+  const cancelPending = useCallback(() => updatePending(null), [updatePending]);
+
+  const addPassword = useCallback(async (password: string, cinLast3: string) => {
+    const res = await api<{ user: SessionUser }>("/auth/password", {
+      method: "POST",
+      json: { password, cinLast3 },
+    });
+    await updateStoredUser(res.user);
+    setUser(res.user);
+    return res.user;
+  }, []);
 
   const logout = useCallback(async () => {
     await unregisterPushToken();
@@ -142,7 +297,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     await clearSession();
     setUser(null);
-    becomeGuest();
+    leaveAccount();
   }, []);
 
   // Not `logout`: its calls would carry the deleted account's token, get a
@@ -152,7 +307,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const forgetDeletedAccount = useCallback(async () => {
     await clearSession();
     setUser(null);
-    becomeGuest();
+    leaveAccount();
   }, []);
 
   const refreshUser = useCallback(async () => {
@@ -173,6 +328,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         hydrated,
         login,
         register,
+        signInWithGoogle,
+        signInWithApple,
+        pending,
+        completeSocialSignup,
+        cancelPending,
+        addPassword,
         logout,
         forgetDeletedAccount,
         refreshUser,
@@ -185,15 +346,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
 /**
  * The account is gone from this phone (sign-out, deleted account, or a session
- * the server ended) and the app carries on as a guest. The session must already
- * be cleared, so the calls below go out without a token.
+ * the server ended); the session must already be cleared. The next person to
+ * sign in on this phone may be someone else.
  */
-function becomeGuest(): void {
+function leaveAccount(): void {
   // Lock paid content NOW, not at the next sync — the phone may be offline.
+  // It also clears the stored etag, so the same account signing straight back
+  // in re-downloads what this deleted instead of getting a 304.
   lockPremiumContent();
-  // Then confirm it from the server with the guest manifest.
+  // Then confirm it from the server with the free manifest.
   requestSync();
-  // Still on the daily live push, as a guest (owner decision 2026-11-12).
+  // The daily live push keeps reaching this phone while it is signed out
+  // (owner decision 2026-11-12), as an anonymous device.
   void registerPushToken();
 }
 

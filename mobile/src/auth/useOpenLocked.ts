@@ -1,35 +1,18 @@
 import { router } from "expo-router";
 import { useCallback } from "react";
-import { useAuth } from "./AuthContext";
 
 /**
- * Where a guest goes when they tap something paid: account creation first,
- * which continues to /unlock (see register.tsx — unless the allowlist opened
- * the account on the spot, in which case it just goes back).
- */
-export const REGISTER_THEN_UNLOCK = {
-  pathname: "/register",
-  params: { next: "unlock" },
-} as const;
-
-/**
- * What tapping a padlocked item does (guest mode, owner decision 2026-11-12):
- * a GUEST is asked to create an account; a signed-in candidate goes straight to
- * /unlock as before.
+ * What tapping a padlocked item does: open /unlock. EVERY locked card goes
+ * through this — series, lesson categories, lessons, practical videos, the
+ * results screen's "again".
  *
- * EVERY locked card goes through this — series, lesson categories, lessons,
- * practical videos, the results screen's "again". Sending a guest to /unlock
- * directly would ask them to request access for an account that does not
- * exist (and on iOS the group request needs one).
+ * Since 2026-12-09 nobody reaches a padlock without an account (sign-in comes
+ * first), so there is no guest branch any more; the hook stays as the one
+ * place that decides where a padlock leads.
  */
 export function useOpenLocked(): (opts?: { replace?: boolean }) => void {
-  const { user } = useAuth();
-  return useCallback(
-    (opts?: { replace?: boolean }) => {
-      const href = user ? "/unlock" : REGISTER_THEN_UNLOCK;
-      if (opts?.replace) router.replace(href);
-      else router.push(href);
-    },
-    [user],
-  );
+  return useCallback((opts?: { replace?: boolean }) => {
+    if (opts?.replace) router.replace("/unlock");
+    else router.push("/unlock");
+  }, []);
 }

@@ -4,16 +4,20 @@ import { colors, space } from "../theme/tokens";
 import { Icon } from "./Icon";
 
 /**
- * Back arrow for login / register. Since guest mode (2026-11-12) those screens
- * are no longer the app's front door but pages opened from inside it — a
- * padlock, «حجز حصة سياقة», the settings card — so the visitor must be able
- * to change their mind. Same arrow, size and place as every pushed screen.
+ * Back arrow for the screens behind the login page (register, forgot, the
+ * Google/Apple phone step). The login page itself is the front door since
+ * 2026-12-09 and has none. Same arrow, size and place as every pushed screen.
+ * `onPress` replaces the default (e.g. the phone step cancels its pending
+ * sign-in first).
  */
-export function AuthBackBar() {
+export function AuthBackBar({ onPress }: { onPress?: () => void }) {
   return (
     <View style={styles.bar}>
       <Pressable
-        onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
+        onPress={
+          onPress ??
+          (() => (router.canGoBack() ? router.back() : router.replace("/login")))
+        }
         hitSlop={10}
         accessibilityRole="button"
         accessibilityLabel="رجوع"

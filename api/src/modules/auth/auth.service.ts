@@ -7,6 +7,7 @@ import { ApiError } from "../../middleware/errors";
 import { prisma } from "../../prisma";
 import { applyAllowlistOnRegister } from "../premium/allowlist.service";
 import { normalizePhone } from "../premium/phone";
+import { revokeAppleToken } from "./oidc";
 import {
   deviceBoundError,
   isSessionReplaced,
@@ -26,7 +27,7 @@ const DUMMY_HASH = bcrypt.hashSync("timing-equalizer-placeholder", BCRYPT_COST);
 const sha256 = (value: string) =>
   crypto.createHash("sha256").update(value).digest("hex");
 
-function publicUser(user: User) {
+export function publicUser(user: User) {
   return {
     id: user.id,
     username: user.username,
@@ -41,6 +42,26 @@ function publicUser(user: User) {
     // The app shows the candidate when their three months run out, so the
     // lock never arrives as a surprise.
     premiumUntil: user.premiumUntil,
+    // How this account can sign in (2026-12-09). Settings lists them and
+    // offers «إضافة كلمة مرور» to a Google/Apple account that has none.
+    hasPassword: user.passwordHash !== null,
+    googleLinked: user.googleSub !== null,
+    googleEmail: user.googleEmail,
+    appleLinked: user.appleSub !== null,
+  };
+}
+
+/** sha256 of the phone id — what `boundDeviceId` stores (first phone wins). */
+export function deviceHash(deviceId: string): string {
+  return sha256(deviceId);
+}
+
+/** Tokens + the public user, for an account that just proved who it is. */
+export async function sessionFor(user: User) {
+  return {
+    user: publicUser(user),
+    accessToken: signAccessToken(user),
+    refreshToken: await issueRefreshToken(user),
   };
 }
 
@@ -178,11 +199,7 @@ export async function register(
       ? ((await prisma.user.findUnique({ where: { id: created.id } })) ?? created)
       : created;
 
-    return {
-      user: publicUser(user),
-      accessToken: signAccessToken(user),
-      refreshToken: await issueRefreshToken(user),
-    };
+    return sessionFor(user);
   } catch (e) {
     if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
       // Say WHICH one is taken: "already registered" on a combined message
@@ -224,14 +241,25 @@ export async function login(
     },
   });
   // Always compare against something so a missing account and a wrong password
-  // take the same time (no user enumeration through timing).
+  // take the same time (no user enumeration through timing). A Google/Apple
+  // account with no password pays the same cost and gets the same answer —
+  // saying "this one uses Google" would tell strangers which numbers do.
   const passwordOk = await bcrypt.compare(
     input.password,
     user?.passwordHash ?? DUMMY_HASH,
   );
-  if (!user || !passwordOk) {
+  if (!user || user.passwordHash === null || !passwordOk) {
     throw new ApiError(401, "رقم الهاتف أو كلمة المرور غير صحيحة");
   }
+  return signInVerified(user, deviceId);
+}
+
+/**
+ * The account is proven (password, or a Google/Apple token): apply the phone
+ * rules and open the session. Shared by every way in, so none of them can
+ * skip "first phone wins".
+ */
+export async function signInVerified(user: User, deviceId: string | null) {
   // Another phone already holds this account: refused, and that phone is left
   // alone. 403, not 401, so the app shows this message instead of "wrong
   // password" — 1.0.0/1.0.1 included, which print any non-401 error as sent.
@@ -240,11 +268,29 @@ export async function login(
   // With the line above that can only be this same phone (an old session of
   // it), or the account was never tied.
   const sessionUser = user.role === "USER" ? await startCandidateSession(user.id) : user;
-  return {
-    user: publicUser(sessionUser),
-    accessToken: signAccessToken(sessionUser),
-    refreshToken: await issueRefreshToken(sessionUser),
-  };
+  return sessionFor(sessionUser);
+}
+
+/**
+ * «إضافة كلمة مرور» (2026-12-09): a Google/Apple account may add a password,
+ * so it can also sign in with phone + password — e.g. an Apple account moving
+ * to an Android phone, which has no Apple button. Only when it has NONE: this
+ * is not a password change (that would need the current one). The 3 digits
+ * come with it, exactly as at registration, so «نسيت كلمة المرور» works too.
+ */
+export async function addPassword(
+  userId: string,
+  input: { password: string; cinLast3: string },
+) {
+  const passwordHash = await bcrypt.hash(input.password, BCRYPT_COST);
+  const cinLast3Hash = await bcrypt.hash(input.cinLast3, BCRYPT_COST);
+  // The guard sits in the WHERE clause, so two requests cannot both "add".
+  const updated = await prisma.user.updateMany({
+    where: { id: userId, passwordHash: null },
+    data: { passwordHash, cinLast3Hash, resetDigits: input.cinLast3 },
+  });
+  if (updated.count === 0) throw new ApiError(409, "لحسابك كلمة مرور من قبل");
+  return getMe(userId);
 }
 
 export async function refresh(token: string, deviceId: string | null = null) {
@@ -481,6 +527,10 @@ export async function resetPassword(input: {
  * register again and be granted access, which is what the owner expects.
  */
 export async function deleteAccount(userId: string): Promise<void> {
+  const apple = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { appleRefreshToken: true },
+  });
   await prisma.$transaction([
     prisma.attempt.deleteMany({ where: { userId } }),
     prisma.device.deleteMany({ where: { userId } }),
@@ -494,4 +544,8 @@ export async function deleteAccount(userId: string): Promise<void> {
     }),
     prisma.user.delete({ where: { id: userId } }),
   ]);
+  // Sign in with Apple accounts: Apple requires the link to be cut as well.
+  // After the delete, never before — a failed call to Apple must not leave
+  // the account alive. Best-effort, never throws (oidc.ts).
+  if (apple?.appleRefreshToken) await revokeAppleToken(apple.appleRefreshToken);
 }

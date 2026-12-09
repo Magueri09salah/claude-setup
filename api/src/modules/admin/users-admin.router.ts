@@ -35,6 +35,9 @@ usersAdminRouter.get("/users", async (req, res) => {
           { fullName: { contains: q.search, mode: "insensitive" as const } },
           { email: { contains: q.search, mode: "insensitive" as const } },
           { phone: { contains: q.search } },
+          // The Gmail / Apple email of a Google- or Apple-created account.
+          { googleEmail: { contains: q.search, mode: "insensitive" as const } },
+          { appleEmail: { contains: q.search, mode: "insensitive" as const } },
         ],
       }
     : {};
@@ -89,6 +92,13 @@ usersAdminRouter.get("/users", async (req, res) => {
       // before the column existed — a bcrypt hash cannot be read back, so
       // there is nothing to show and the page says so.
       resetDigits: showResetDigits ? u.resetDigits : null,
+      // How the account signs in (2026-12-09) — so a "I can't log in" call
+      // can be answered: a Google account has no password to forget.
+      hasPassword: u.passwordHash !== null,
+      googleLinked: u.googleSub !== null,
+      googleEmail: u.googleEmail,
+      appleLinked: u.appleSub !== null,
+      appleEmail: u.appleEmail,
     };
   });
 

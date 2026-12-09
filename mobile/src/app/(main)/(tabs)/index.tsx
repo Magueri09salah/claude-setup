@@ -20,7 +20,7 @@ import { colors, radius, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 
 export default function HomeScreen() {
-  const { user, logout } = useAuth();
+  const { logout } = useAuth();
   // Whoever ran it — cold start, coming back to the app, an automatic retry —
   // since there is no refresh button here any more (owner request 2026-12-02).
   const { running: syncing, lastResult } = useSyncOutcome();
@@ -150,9 +150,8 @@ export default function HomeScreen() {
         </View>
       </ScrollView>
 
-      {/* A sheet rather than an inline button: for a candidate its one action
-          signs them out, and that deserves a deliberate second tap. A guest
-          gets the two ways in here instead (guest mode, 2026-11-12). */}
+      {/* A sheet rather than an inline button: its one action signs the
+          candidate out, and that deserves a deliberate second tap. */}
       <Modal
         visible={menuOpen}
         animationType="fade"
@@ -164,51 +163,17 @@ export default function HomeScreen() {
         <Pressable style={styles.backdrop} onPress={() => setMenuOpen(false)}>
           {/* Stops a tap INSIDE the card from closing it. */}
           <Pressable style={styles.menuCard} onPress={() => undefined}>
-            {user ? (
-              <Pressable
-                onPress={() => {
-                  setMenuOpen(false);
-                  void logout();
-                }}
-                style={styles.menuItem}
-                accessibilityRole="button"
-              >
-                <Icon name="logout" size={20} color={colors.danger} />
-                <Text style={styles.menuItemText}>تسجيل الخروج</Text>
-              </Pressable>
-            ) : (
-              // Guest mode (2026-11-12): nothing to sign out of — the menu
-              // offers the two ways in instead.
-              <>
-                <Pressable
-                  onPress={() => {
-                    setMenuOpen(false);
-                    router.push("/register");
-                  }}
-                  style={styles.menuItem}
-                  accessibilityRole="button"
-                >
-                  <Icon name="accountAdd" size={20} color={colors.lessons} />
-                  <Text style={[styles.menuItemText, styles.menuItemTextPlain]}>
-                    إنشاء حساب
-                  </Text>
-                </Pressable>
-                <View style={styles.menuDivider} />
-                <Pressable
-                  onPress={() => {
-                    setMenuOpen(false);
-                    router.push("/login");
-                  }}
-                  style={styles.menuItem}
-                  accessibilityRole="button"
-                >
-                  <Icon name="login" size={20} color={colors.text} />
-                  <Text style={[styles.menuItemText, styles.menuItemTextPlain]}>
-                    تسجيل الدخول
-                  </Text>
-                </Pressable>
-              </>
-            )}
+            <Pressable
+              onPress={() => {
+                setMenuOpen(false);
+                void logout();
+              }}
+              style={styles.menuItem}
+              accessibilityRole="button"
+            >
+              <Icon name="logout" size={20} color={colors.danger} />
+              <Text style={styles.menuItemText}>تسجيل الخروج</Text>
+            </Pressable>
           </Pressable>
         </Pressable>
       </Modal>
@@ -273,8 +238,6 @@ const styles = StyleSheet.create({
     height: 56,
   },
   menuItemText: { ...type.title, fontSize: 16, color: colors.danger },
-  menuItemTextPlain: { color: colors.text },
-  menuDivider: { height: 1, backgroundColor: colors.border },
   offline: { ...type.label, color: colors.text, textAlign: "right" },
   empty: {
     ...type.body,

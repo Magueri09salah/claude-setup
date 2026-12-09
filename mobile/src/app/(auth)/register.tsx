@@ -1,4 +1,4 @@
-import { Link, useLocalSearchParams } from "expo-router";
+import { Link } from "expo-router";
 import { useState } from "react";
 import {
   KeyboardAvoidingView,
@@ -7,18 +7,17 @@ import {
   Text,
 } from "react-native";
 import { ApiError } from "@/api/client";
-import { continueAfterSignIn } from "@/auth/afterSignIn";
+import { announceOpenAccount } from "@/auth/afterSignIn";
 import { useAuth } from "@/auth/AuthContext";
 import { AppTextInput } from "@/components/AppTextInput";
 import { AuthBackBar } from "@/components/AuthBackBar";
 import { PrimaryButton } from "@/components/PrimaryButton";
+import { SocialSignInButtons } from "@/components/SocialSignInButtons";
 import { colors, font, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 
 export default function RegisterScreen() {
   const { register } = useAuth();
-  // "unlock" when a guest came from a padlock (see auth/afterSignIn).
-  const { next } = useLocalSearchParams<{ next?: string }>();
   const [username, setUsername] = useState("");
   const [phone, setPhone] = useState("");
   const [cinLast3, setCinLast3] = useState("");
@@ -67,7 +66,9 @@ export default function RegisterScreen() {
     setLoading(true);
     try {
       const account = await register(name, phone.trim(), password, cinLast3.trim());
-      continueAfterSignIn(account, next);
+      // The root layout opens the app by itself; this only says so when the
+      // school's list already opened the account.
+      announceOpenAccount(account);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         // The API says which of the two is taken — show that, not a guess.
@@ -104,19 +105,18 @@ export default function RegisterScreen() {
           keyboardShouldPersistTaps="handled"
         >
           <Text style={styles.title}>إنشاء حساب جديد</Text>
-          {/* From a padlock the guest should know WHY the form appeared. The
-              wording is neutral on purpose — no price, no buying — because
-              iOS reaches this screen too (guideline 3.1.1, see unlock.tsx). */}
           <Text style={styles.subtitle}>
-            {next === "unlock"
-              ? "للوصول إلى هذا المحتوى أنشئ حسابك أولاً — دقيقة واحدة فقط"
-              : "دقيقة واحدة وتبدأ التحضير لامتحان رخصة السياقة"}
-          </Text>
-          <Text style={styles.hint}>
-            تسجيل الدخول لاحقاً يكون برقم الهاتف وكلمة المرور
+            دقيقة واحدة وتبدأ التحضير لامتحان رخصة السياقة
           </Text>
 
           {error && <Text style={styles.error}>{error}</Text>}
+
+          {/* Three ways to create an account (owner decision 2026-12-09):
+              Google or Apple + the phone on the next screen, or this form. */}
+          <SocialSignInButtons onError={setError} />
+          <Text style={styles.hint}>
+            بهذه الاستمارة: تسجيل الدخول لاحقاً يكون برقم الهاتف وكلمة المرور
+          </Text>
 
           {/* No `ltr` here, unlike the phone and CIN fields: this one now holds
               Arabic as well as Latin, and forcing left alignment puts an Arabic
@@ -177,12 +177,8 @@ export default function RegisterScreen() {
             onPress={() => void submit()}
           />
 
-          {/* `replace` + `next`: see the same link on login.tsx. */}
-          <Link
-            href={{ pathname: "/login", params: next ? { next } : {} }}
-            replace
-            style={styles.link}
-          >
+          {/* Back to the login page under this one, not a second copy. */}
+          <Link href="/login" dismissTo style={styles.link}>
             لديك حساب بالفعل؟ <Text style={styles.linkStrong}>سجّل الدخول</Text>
           </Link>
         </ScrollView>

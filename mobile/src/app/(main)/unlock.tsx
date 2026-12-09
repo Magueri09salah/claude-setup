@@ -13,7 +13,6 @@ import {
 } from "react-native";
 import { api } from "@/api/client";
 import { useAuth } from "@/auth/AuthContext";
-import { REGISTER_THEN_UNLOCK } from "@/auth/useOpenLocked";
 import { BrandIcon } from "@/components/BrandIcon";
 import { Icon } from "@/components/Icon";
 import { PressableScale } from "@/components/PressableScale";
@@ -201,30 +200,9 @@ export default function UnlockScreen() {
     setChecking(false);
   };
 
-  // Guest mode (2026-11-12): every padlock sends a guest to sign-up first (see
-  // useOpenLocked), so this only catches a stray route. There is no account to
-  // ask access for, and on iOS the group request cannot be sent without one.
-  // A button, not a <Redirect>: register.tsx `replace`s itself with this
-  // screen right after sign-up, and an automatic redirect would bounce the
-  // candidate straight back to the form if this ever rendered one frame
-  // before the new account reached the context.
-  if (!user) {
-    return (
-      <ScreenBackground style={styles.centered}>
-        <Icon name="lock" size={44} color={colors.lessons} />
-        <Text style={styles.doneTitle}>أنشئ حسابك أولاً</Text>
-        <Text style={styles.doneText}>
-          للوصول إلى هذا المحتوى تحتاج إلى حساب.
-        </Text>
-        <PressableScale
-          onPress={() => router.replace(REGISTER_THEN_UNLOCK)}
-          style={styles.doneButton}
-        >
-          <Text style={styles.doneButtonText}>إنشاء حساب</Text>
-        </PressableScale>
-      </ScreenBackground>
-    );
-  }
+  // Sign-in comes first (2026-12-09), so this screen always has an account;
+  // null only for the instant a sign-out takes the app away.
+  if (!user) return null;
 
   if (user.isPremium) {
     return (

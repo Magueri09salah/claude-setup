@@ -29,10 +29,10 @@ export default function MainLayout() {
   // Tapping a live notification opens the stream URL natively.
   useEffect(() => attachNotificationHandlers(), []);
 
-  // The daily live push goes to everyone, guests included (owner decision
-  // 2026-11-12), so every launch registers this phone's token — as a guest or
-  // on the account. It used to happen only at sign-in, and with no sign-in
-  // screen at launch a guest would never be asked.
+  // Every launch re-registers this phone's push token on the account (tokens
+  // change, and a phone signed in before an update never re-signs in). Since
+  // 2026-12-09 this group only exists while signed in, so this is also where
+  // a brand-new account is first asked for the notification permission.
   useEffect(() => {
     void registerPushToken();
   }, []);

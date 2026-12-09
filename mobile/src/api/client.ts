@@ -20,6 +20,12 @@ export interface SessionUser {
   isPremium: boolean;
   /** ISO date the three-month term ends; null = no term (lifetime/none). */
   premiumUntil: string | null;
+  // How the account signs in (2026-12-09). OPTIONAL: a session stored by an
+  // older version has none of them until /auth/me refreshes it.
+  hasPassword?: boolean;
+  googleLinked?: boolean;
+  googleEmail?: string | null;
+  appleLinked?: boolean;
 }
 
 // Local-disk storage (dev) can hand back a relative signed url — resolve it
@@ -122,7 +128,7 @@ export function getRefreshToken(): string | null {
   return refreshToken;
 }
 
-/** false = a guest (guest mode, 2026-11-12): nobody is signed in on this phone. */
+/** false = nobody is signed in on this phone (the sign-in screen is showing). */
 export function hasSession(): boolean {
   return refreshToken !== null;
 }

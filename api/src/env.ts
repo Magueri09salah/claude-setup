@@ -83,6 +83,25 @@ const envSchema = z
   PRICE_CURRENCY: z.string().default("MAD"),
   // Access duration in days; 0 = lifetime (placeholder until client confirms).
   PRICE_DURATION_DAYS: z.coerce.number().int().min(0).default(0),
+  /**
+   * Sign in with Google (2026-12-09): the OAuth client ids whose ID tokens
+   * this server accepts, comma-separated — the WEB client id (the one the app
+   * passes as webClientId; Google stamps it as the token's audience on both
+   * Android and iOS) plus the iOS client id. Not secrets: they ship inside the
+   * app. Empty = the Google button answers "not available".
+   */
+  GOOGLE_OAUTH_CLIENT_IDS: optionalVar,
+  /** The App ID Apple stamps as the audience of its identity tokens. */
+  APPLE_BUNDLE_ID: z.string().min(1).default("com.codeboujida.app"),
+  /**
+   * Sign in with Apple KEY (Apple Developer → Keys). Not needed to sign in —
+   * Apple's identity token is checked against Apple's public keys — but needed
+   * to REVOKE the link when an account is deleted, which App Review requires.
+   * All three or none. The .p8 file lives OUTSIDE the repo; this is its path.
+   */
+  APPLE_TEAM_ID: optionalVar,
+  APPLE_KEY_ID: optionalVar,
+  APPLE_PRIVATE_KEY_PATH: optionalVar,
   })
   .superRefine((v, ctx) => {
     // ── Media storage ───────────────────────────────────────────────────────
@@ -117,6 +136,25 @@ const envSchema = z
         path: ["R2_ACCOUNT_ID"],
         message:
           "No media storage configured. Set the four R2_* values, or ALLOW_LOCAL_STORAGE=true to deliberately store media on the server disk.",
+      });
+    }
+
+    // ── Sign in with Apple key ───────────────────────────────────────────────
+    // Two of three would boot fine and then fail silently at the one moment it
+    // matters: deleting an account would leave the Apple link in place.
+    const apple = {
+      APPLE_TEAM_ID: v.APPLE_TEAM_ID,
+      APPLE_KEY_ID: v.APPLE_KEY_ID,
+      APPLE_PRIVATE_KEY_PATH: v.APPLE_PRIVATE_KEY_PATH,
+    };
+    const appleMissing = Object.entries(apple)
+      .filter(([, value]) => !value)
+      .map(([key]) => key);
+    if (appleMissing.length > 0 && appleMissing.length < 3) {
+      ctx.addIssue({
+        code: "custom",
+        path: [appleMissing[0]!],
+        message: `Sign in with Apple key is partly configured — missing: ${appleMissing.join(", ")}. Set all three, or none.`,
       });
     }
 

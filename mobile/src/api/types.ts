@@ -4,7 +4,30 @@ export interface LoginResponse {
   user: SessionUser;
   accessToken: string;
   refreshToken: string;
+  /** Present when a linkToken was sent (see AuthContext pending link). */
+  link?: LinkResult;
 }
+
+export type SocialProvider = "google" | "apple";
+
+/** What happened to a pending Google/Apple link at sign-in (api social.service). */
+export type LinkResult =
+  | "linked"
+  | "already_linked"
+  | "other_account"
+  | "taken"
+  | "expired"
+  | "not_allowed";
+
+/** POST /auth/google and /auth/apple. */
+export type SocialSignInResponse =
+  | ({ status: "signed_in" } & LoginResponse)
+  | {
+      status: "needs_phone";
+      provider: SocialProvider;
+      email: string | null;
+      signupToken: string;
+    };
 
 /** Moroccan licence categories: B = car, A = moto, C = truck, D = bus. */
 export type LicenceCategory = "B" | "A" | "C" | "D";

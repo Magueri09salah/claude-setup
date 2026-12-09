@@ -49,7 +49,11 @@ accountAdminRouter.patch("/account/me", async (req, res) => {
   const me = await prisma.user.findUnique({ where: { id: req.auth!.userId } });
   if (!me) throw new ApiError(401, "Unknown user");
 
-  const ok = await bcrypt.compare(input.currentPassword, me.passwordHash);
+  // Staff always have a password; only a Google/Apple candidate account can
+  // lack one, and those never reach the panel.
+  const ok =
+    me.passwordHash !== null &&
+    (await bcrypt.compare(input.currentPassword, me.passwordHash));
   if (!ok) throw new ApiError(403, "كلمة المرور الحالية غير صحيحة");
 
   if (input.email && input.email !== me.email) {

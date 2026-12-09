@@ -2,14 +2,20 @@ import { Router } from "express";
 import { requireAuth } from "../../middleware/auth";
 import { authRateLimit } from "../../middleware/rate-limit";
 import {
+  addPasswordSchema,
+  appleSignInSchema,
   forgotResetSchema,
   forgotVerifySchema,
+  googleSignInSchema,
   loginSchema,
   refreshSchema,
   registerSchema,
+  socialCompleteSchema,
 } from "./auth.schemas";
 import * as authService from "./auth.service";
 import { readDeviceId } from "./session";
+import * as socialService from "./social.service";
+import { linkPendingIdentity } from "./social.service";
 
 export const authRouter = Router();
 
@@ -39,7 +45,42 @@ authRouter.post("/register", async (req, res) => {
 authRouter.post("/login", async (req, res) => {
   const input = loginSchema.parse(req.body);
   const result = await authService.login(input, readDeviceId(req));
+  // A Google/Apple sign-in whose number already had this account: the
+  // password just proved ownership, so the new provider is linked now.
+  if (input.linkToken) {
+    const link = await linkPendingIdentity(result.user.id, input.linkToken);
+    const user = link === "linked" ? await authService.getMe(result.user.id) : result.user;
+    res.json({ ...result, user, link });
+    return;
+  }
   res.json(result);
+});
+
+// Sign in with Google / Apple (2026-12-09). Answers either
+// { status: "signed_in", user, accessToken, refreshToken[, link] } or
+// { status: "needs_phone", provider, email, signupToken } — see social.service.
+authRouter.post("/google", async (req, res) => {
+  const input = googleSignInSchema.parse(req.body);
+  res.json(await socialService.signInWithGoogle(input, readDeviceId(req)));
+});
+
+authRouter.post("/apple", async (req, res) => {
+  const input = appleSignInSchema.parse(req.body);
+  res.json(await socialService.signInWithApple(input, readDeviceId(req)));
+});
+
+// The phone step after a first Google/Apple sign-in. 409 PHONE_TAKEN = that
+// number already has an account: sign in to it once to link (see /login).
+authRouter.post("/social/complete", async (req, res) => {
+  const input = socialCompleteSchema.parse(req.body);
+  const result = await socialService.completeSocialSignup(input, readDeviceId(req));
+  res.status(201).json(result);
+});
+
+// «إضافة كلمة مرور» — only for an account that has none (Google/Apple).
+authRouter.post("/password", requireAuth, async (req, res) => {
+  const input = addPasswordSchema.parse(req.body);
+  res.json({ user: await authService.addPassword(req.auth!.userId, input) });
 });
 
 // Password reset, two steps. Both sit behind the /auth rate limit, and the

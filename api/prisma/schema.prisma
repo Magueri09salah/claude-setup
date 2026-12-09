@@ -42,7 +42,22 @@ model User {
   phone        String?   @unique
   // No longer collected at registration; kept for accounts that have it.
   fullName     String?
-  passwordHash String
+  // NULL = an account created with Google or Apple (2026-12-09) that never
+  // added a password: it can sign in only through its linked provider.
+  passwordHash String?
+  // Sign in with Google / Apple (owner decision 2026-12-09). The provider's
+  // stable user id ("sub") is the identity — never the email, which the person
+  // can change or hide. One provider account belongs to ONE app account.
+  // The emails are display only (the panel's المستخدمون page); nothing logs in
+  // with them, and an Apple one may be a private relay address.
+  googleSub    String?   @unique
+  googleEmail  String?
+  appleSub     String?   @unique
+  appleEmail   String?
+  // Apple's refresh token for this account, kept ONLY to revoke the link when
+  // the account is deleted (an App Store requirement). Useless without the
+  // server's Sign in with Apple key.
+  appleRefreshToken String?
   // Three digits the candidate chooses at registration and gives back to
   // authorise a password reset. Named for its origin — it used to be the last 3
   // of the national ID card, and the screens stopped saying so on 2026-09-18.

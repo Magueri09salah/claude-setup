@@ -1,9 +1,10 @@
-import { router } from "expo-router";
-import { useState } from "react";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useState } from "react";
 import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, View } from "react-native";
 import { Icon } from "@/components/Icon";
 import { api } from "@/api/client";
 import { useAuth } from "@/auth/AuthContext";
+import { BrandIcon, GoogleMark } from "@/components/BrandIcon";
 import { PressableScale } from "@/components/PressableScale";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { TimerChoiceList } from "@/components/quiz/TimerChoiceList";
@@ -15,11 +16,19 @@ import { ScreenBackground } from "@/components/ScreenBackground";
 import { TabBackButton } from "@/components/TabBackButton";
 
 export default function SettingsScreen() {
-  const { user, forgetDeletedAccount } = useAuth();
+  const { user, forgetDeletedAccount, refreshUser } = useAuth();
   const [seconds, setSeconds] = useQuestionSeconds();
   const [repairing, setRepairing] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [progress, setProgress] = useState<SyncProgress | null>(null);
+
+  // The sign-in methods below come from the server, and a session stored by
+  // an older version does not have them yet. Quiet when offline.
+  useFocusEffect(
+    useCallback(() => {
+      void refreshUser();
+    }, [refreshUser]),
+  );
 
   // Required by Google Play and the App Store: an account created in the app
   // must be deletable from inside the app. Two taps, both explicit, because it
@@ -39,8 +48,8 @@ export default function SettingsScreen() {
               try {
                 await api("/auth/me", { method: "DELETE" });
                 // The account is gone, so the session must go with it. The
-                // app carries on as a guest (guest mode, 2026-11-12), so say
-                // what happened instead of silently changing the screen.
+                // sign-in screen takes over at once, so say what happened
+                // instead of silently changing the screen.
                 await forgetDeletedAccount();
                 setDeleting(false);
                 Alert.alert("تم حذف حسابك", "حُذف حسابك وكل بياناتك نهائياً.");
@@ -120,7 +129,7 @@ export default function SettingsScreen() {
           <Text style={[styles.title, styles.titleFlex]}>الإعدادات</Text>
         </View>
 
-        {user ? (
+        {user && (
           <View style={styles.card}>
             <Text style={styles.cardLabel}>الحساب</Text>
             <Text style={styles.fullName}>
@@ -154,28 +163,47 @@ export default function SettingsScreen() {
               </PressableScale>
             )}
           </View>
-        ) : (
-          // Guest mode (owner decision 2026-11-12): the app is used without an
-          // account, so this card is the one standing way in besides the
-          // padlocks. Wording stays neutral — iOS shows it too (3.1.1).
+        )}
+
+        {/* How this account signs in (2026-12-09). A Google/Apple account
+            can add a password here — e.g. an Apple account moving to an
+            Android phone, which has no Apple button. Never asked at sign-up. */}
+        {user && user.hasPassword !== undefined && (
           <View style={styles.card}>
-            <Text style={styles.cardLabel}>الحساب</Text>
-            <Text style={styles.cardTitle}>أنت تتصفّح كزائر</Text>
-            <Text style={styles.cardBody}>
-              أنشئ حسابك لحفظ نتائجك والاستفادة من المحتوى الكامل.
-            </Text>
-            <PrimaryButton
-              label="إنشاء حساب"
-              onPress={() => router.push("/register")}
-            />
-            <PressableScale
-              onPress={() => router.push("/login")}
-              style={styles.secondaryButton}
-            >
-              <Text style={styles.secondaryButtonText}>
-                لديك حساب؟ سجّل الدخول
-              </Text>
-            </PressableScale>
+            <Text style={styles.cardLabel}>الدخول إلى حسابك</Text>
+            {user.googleLinked && (
+              <View style={styles.methodRow}>
+                <GoogleMark size={18} />
+                <Text style={styles.methodText} numberOfLines={1}>
+                  {user.googleEmail ?? "Google"}
+                </Text>
+              </View>
+            )}
+            {user.appleLinked && (
+              <View style={styles.methodRow}>
+                <BrandIcon platform="APPLE" size={18} color={colors.text} />
+                <Text style={styles.methodText}>Apple</Text>
+              </View>
+            )}
+            {user.hasPassword && (
+              <View style={styles.methodRow}>
+                <Icon name="lock" size={18} color={colors.textDim} />
+                <Text style={styles.methodText}>رقم الهاتف وكلمة المرور</Text>
+              </View>
+            )}
+            {!user.hasPassword && (
+              <>
+                <Text style={styles.cardBody}>
+                  أضف كلمة مرور لتتمكن أيضاً من الدخول برقم هاتفك.
+                </Text>
+                <PressableScale
+                  onPress={() => router.push("/add-password")}
+                  style={styles.secondaryButton}
+                >
+                  <Text style={styles.secondaryButtonText}>إضافة كلمة مرور</Text>
+                </PressableScale>
+              </>
+            )}
           </View>
         )}
 
@@ -226,8 +254,6 @@ export default function SettingsScreen() {
           </View>
         )}
 
-        {/* No account, nothing to delete — a guest leaves no data server-side
-            beyond an anonymous push token. */}
         {user && (
           <View style={[styles.card, styles.dangerCard]}>
             <Text style={styles.cardLabel}>الحساب</Text>
@@ -309,7 +335,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   upsellText: { fontFamily: font.bold, fontSize: 14, color: colors.onAccent },
-  // The guest card's second way in: quieter than the yellow primary above it.
+  // Quieter than the yellow primary: «إضافة كلمة مرور» is optional.
   secondaryButton: {
     alignItems: "center",
     justifyContent: "center",
@@ -318,6 +344,8 @@ const styles = StyleSheet.create({
     backgroundColor: colors.chipBg,
   },
   secondaryButtonText: { fontFamily: font.bold, fontSize: 15, color: colors.text },
+  methodRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
+  methodText: { ...type.label, color: colors.text, flex: 1, textAlign: "right" },
   progressText: { ...type.label, color: colors.textDim, textAlign: "right" },
   devButton: {
     flexDirection: "row",

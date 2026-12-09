@@ -49,7 +49,7 @@ try {
 SplashScreen.preventAutoHideAsync();
 
 function Gate() {
-  const { hydrated } = useAuth();
+  const { hydrated, user } = useAuth();
   const [fontsLoaded] = useFonts({
     Tajawal_400Regular,
     Tajawal_500Medium,
@@ -74,13 +74,11 @@ function Gate() {
 
   if (!hydrated || !fontsLoaded) return null;
 
-  // GUEST MODE (owner decision 2026-11-12): no Stack.Protected any more — the
-  // app opens on home whether or not anyone is signed in. login / register /
-  // forgot live INSIDE (main)'s stack, pushed on top of the screen that asked
-  // for them, so a successful sign-in can `replace` itself with /unlock (or go
-  // back) inside ONE navigator. As a separate root group they could only be
-  // left by swapping navigators, which is where duplicate (main) stacks come
-  // from.
+  // SIGN-IN FIRST (owner decision 2026-12-09 — undoes the 2026-11-12 guest
+  // mode): nothing opens without an account. Signed out, only (auth) exists;
+  // signed in, only (main). A sign-in, sign-out or ended session swaps the two
+  // by itself, which is why no auth screen navigates to home and no sign-out
+  // path navigates to the login screen.
   return (
     <Stack
       screenOptions={{
@@ -88,7 +86,12 @@ function Gate() {
         contentStyle: { backgroundColor: colors.bg },
       }}
     >
-      <Stack.Screen name="(main)" />
+      <Stack.Protected guard={!!user}>
+        <Stack.Screen name="(main)" />
+      </Stack.Protected>
+      <Stack.Protected guard={!user}>
+        <Stack.Screen name="(auth)" />
+      </Stack.Protected>
     </Stack>
   );
 }

@@ -14,7 +14,7 @@ import { normalizeUsername } from "./username";
 //
 // Nothing beyond three characters is REQUIRED: a name with no digit and no
 // punctuation in it is the normal case, not a mistake.
-const USERNAME_SHAPE =
+export const USERNAME_SHAPE =
   /^[A-Za-z0-9؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-ﻼ._@ -]+$/;
 
 // Normalized FIRST, then measured and shape-checked. The old order did it the
@@ -86,9 +86,49 @@ export const forgotResetSchema = z.strictObject({
 
 // Candidates sign in with their phone; the admin panel still signs in with its
 // email. One field accepting either keeps both working without a second route.
+// The signupToken of a Google/Apple sign-in whose phone number already had an
+// account (2026-12-09): signing in to that account with what it already has
+// links the new provider to it. See social.service linkPendingIdentity.
+const linkTokenSchema = z.string().min(20).max(8192);
+
 export const loginSchema = z.strictObject({
   identifier: z.string().trim().min(3).max(80),
   password: z.string().min(1).max(72),
+  linkToken: linkTokenSchema.optional(),
+});
+
+/* ---------------- Sign in with Google / Apple (2026-12-09) ---------------- */
+
+// Provider ID tokens are JWTs of 1–2 KB; the cap only stops absurd bodies.
+const providerTokenSchema = z.string().min(20).max(8192);
+
+export const googleSignInSchema = z.strictObject({
+  idToken: providerTokenSchema,
+  linkToken: linkTokenSchema.optional(),
+});
+
+export const appleSignInSchema = z.strictObject({
+  identityToken: providerTokenSchema,
+  // Exchanged once for the refresh token that account deletion revokes.
+  authorizationCode: z.string().min(10).max(1024).nullish(),
+  // The RAW nonce; Apple's token carries its SHA-256 (oidc.ts).
+  nonce: z.string().min(16).max(128),
+  // Apple gives the name to the app at the very first sign-in only.
+  fullName: z.string().trim().max(80).nullish(),
+  linkToken: linkTokenSchema.optional(),
+});
+
+// The phone step after a first Google/Apple sign-in. Same phone rules as the
+// register form — the allowlist only grants what the register screen accepts.
+export const socialCompleteSchema = z.strictObject({
+  signupToken: providerTokenSchema,
+  phone: phoneSchema,
+});
+
+// «إضافة كلمة مرور» for a Google/Apple account: same rules as registration.
+export const addPasswordSchema = z.strictObject({
+  password: z.string().min(8).max(72),
+  cinLast3: cinLast3Schema,
 });
 
 export const refreshSchema = z.strictObject({

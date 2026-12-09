@@ -1,36 +1,57 @@
-import { Link, useLocalSearchParams } from "expo-router";
-import { useState } from "react";
+import { Link } from "expo-router";
+import { useEffect, useState } from "react";
 import {
   KeyboardAvoidingView,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  View,
 } from "react-native";
 import { ApiError } from "@/api/client";
-import { continueAfterSignIn } from "@/auth/afterSignIn";
 import { useAuth } from "@/auth/AuthContext";
-import { AuthBackBar } from "@/components/AuthBackBar";
 import { BrandLogo } from "@/components/BrandLogo";
 import { AppTextInput } from "@/components/AppTextInput";
 import { PrimaryButton } from "@/components/PrimaryButton";
-import { colors, font, space, type } from "@/theme/tokens";
+import { SocialSignInButtons } from "@/components/SocialSignInButtons";
+import { colors, font, radius, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 
+const PROVIDER_NAME = { google: "Google", apple: "Apple" } as const;
+
+/**
+ * The app's front door (2026-12-09: sign-in first again). Google / Apple on
+ * top, phone + password under them, then the links to «نسيت كلمة المرور» and
+ * the register form. No back arrow: there is nothing behind this page.
+ *
+ * LINK MODE — a Google/Apple sign-in whose number already had an account
+ * (`pending.linkPhone`, see AuthContext): the number is filled in and a card
+ * explains that signing in once, with what that account already has, links
+ * the new provider to it.
+ */
 export default function LoginScreen() {
-  const { login } = useAuth();
-  // "unlock" when a guest came from a padlock (see auth/afterSignIn).
-  const { next } = useLocalSearchParams<{ next?: string }>();
-  const [phone, setPhone] = useState("");
+  const { login, pending, cancelPending } = useAuth();
+  const linking = pending?.linkPhone ? pending : null;
+  const [phone, setPhone] = useState(linking?.linkPhone ?? "");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+
+  // The phone step sends people BACK to this screen (already mounted), so the
+  // number has to follow the pending link, not just the first render.
+  useEffect(() => {
+    if (linking?.linkPhone) {
+      setPhone(linking.linkPhone);
+      setError(null);
+    }
+  }, [linking?.linkPhone]);
 
   const submit = async () => {
     setError(null);
     setLoading(true);
     try {
-      const account = await login(phone.trim(), password);
-      continueAfterSignIn(account, next);
+      // Nothing to navigate to: the root layout swaps in the app by itself.
+      await login(phone.trim(), password);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         setError("رقم الهاتف أو كلمة المرور غير صحيحة");
@@ -48,23 +69,35 @@ export default function LoginScreen() {
 
   return (
     <ScreenBackground style={styles.screen}>
-      <AuthBackBar />
       {/* "padding" on Android too — see register.tsx. */}
-      <KeyboardAvoidingView
-        behavior="padding"
-        style={styles.flex}
-      >
+      <KeyboardAvoidingView behavior="padding" style={styles.flex}>
         <ScrollView
           contentContainerStyle={styles.content}
           keyboardShouldPersistTaps="handled"
         >
-          <BrandLogo size={132} style={styles.logo} />
-          <Text style={styles.title}>مرحباً بعودتك 👋</Text>
+          <BrandLogo size={120} style={styles.logo} />
+          <Text style={styles.title}>مرحباً بك 👋</Text>
           <Text style={styles.subtitle}>
-            سجّل الدخول لمتابعة التحضير لامتحان رخصة السياقة
+            سجّل الدخول أو أنشئ حسابك للتحضير لامتحان رخصة السياقة
           </Text>
 
+          {linking && (
+            <View style={styles.linkCard}>
+              <Text style={styles.linkTitle}>هذا الرقم لديه حساب من قبل</Text>
+              <Text style={styles.linkBody}>
+                سجّل الدخول إليه مرة واحدة — بكلمة المرور أو بالطريقة التي أنشأته
+                بها — وسيُربط به حساب {PROVIDER_NAME[linking.provider]}
+                {linking.email ? ` (${linking.email})` : ""}. بعدها تدخل بضغطة واحدة.
+              </Text>
+              <Pressable onPress={cancelPending} hitSlop={8} accessibilityRole="button">
+                <Text style={styles.linkCancel}>إلغاء الربط</Text>
+              </Pressable>
+            </View>
+          )}
+
           {error && <Text style={styles.error}>{error}</Text>}
+
+          <SocialSignInButtons hide={linking?.provider ?? null} onError={setError} />
 
           <AppTextInput
             label="رقم الهاتف"
@@ -95,14 +128,7 @@ export default function LoginScreen() {
             نسيت كلمة المرور؟
           </Link>
 
-          {/* `replace`, so switching between the two forms never stacks them
-              up — and `next` travels along, so a padlock still ends on
-              /unlock whichever form the guest finishes on. */}
-          <Link
-            href={{ pathname: "/register", params: next ? { next } : {} }}
-            replace
-            style={styles.link}
-          >
+          <Link href="/register" style={styles.link}>
             ليس لديك حساب؟ <Text style={styles.linkStrong}>سجّل الآن</Text>
           </Link>
         </ScrollView>
@@ -118,6 +144,7 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: "center",
     padding: space.lg,
+    paddingTop: space.xxl,
     gap: space.md,
     // Forms stay a comfortable width when the phone is turned sideways.
     width: "100%",
@@ -136,6 +163,20 @@ const styles = StyleSheet.create({
     textAlign: "right",
     marginBottom: space.sm,
   },
+  linkCard: {
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    // The design system's accent edge sits on the left (LTR layout).
+    borderLeftWidth: 4,
+    borderLeftColor: colors.lessons,
+    padding: space.md,
+    gap: space.xs,
+  },
+  linkTitle: { ...type.label, fontFamily: font.bold, color: colors.text, textAlign: "right" },
+  linkBody: { ...type.label, color: colors.textDim, textAlign: "right" },
+  linkCancel: { ...type.label, color: colors.lessons, textAlign: "left" },
   error: {
     ...type.label,
     color: colors.danger,

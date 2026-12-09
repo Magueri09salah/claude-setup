@@ -240,6 +240,19 @@ export function UsersPage() {
     { header: "البريد الإلكتروني", value: (u) => u.email ?? "", width: 30 },
     { header: "الهاتف", value: (u) => u.phone ?? "", width: 16 },
     {
+      header: "الدخول",
+      value: (u) =>
+        [
+          u.googleLinked ? "Google" : null,
+          u.appleLinked ? "Apple" : null,
+          u.hasPassword ? "كلمة مرور" : null,
+        ]
+          .filter(Boolean)
+          .join(" + "),
+      width: 22,
+    },
+    { header: "Gmail / Apple", value: (u) => u.googleEmail ?? u.appleEmail ?? "", width: 30 },
+    {
       header: "الحالة",
       value: (u) => STATUS_META[u.status].label.replace(/^\S+\s/, ""),
       width: 18,
@@ -359,7 +372,7 @@ export function UsersPage() {
           </Group>
         </Group>
 
-        <Table.ScrollContainer minWidth={720}>
+        <Table.ScrollContainer minWidth={840}>
           <Table highlightOnHover verticalSpacing="sm">
             <Table.Thead>
               <Table.Tr>
@@ -376,6 +389,7 @@ export function UsersPage() {
                 )}
                 <Table.Th>اسم المستخدم</Table.Th>
                 <Table.Th>الهاتف</Table.Th>
+                <Table.Th>الدخول</Table.Th>
                 {isAdmin && <Table.Th>رمز الاستعادة</Table.Th>}
                 <Table.Th>الحالة</Table.Th>
                 <Table.Th>الاشتراك</Table.Th>
@@ -412,6 +426,38 @@ export function UsersPage() {
                         {u.email}
                       </Text>
                     )}
+                  </Table.Td>
+                  {/* How the student signs in (2026-12-09). A Google or Apple
+                      account with no password has nothing to "forget", which
+                      is the first thing to know when they call. */}
+                  <Table.Td>
+                    <Stack gap={2} align="flex-start">
+                      {u.googleLinked && (
+                        <Badge variant="light" color="blue" size="sm">
+                          Google
+                        </Badge>
+                      )}
+                      {u.googleEmail && (
+                        <Text size="xs" c="dimmed" style={{ direction: "ltr" }}>
+                          {u.googleEmail}
+                        </Text>
+                      )}
+                      {u.appleLinked && (
+                        <Badge variant="light" color="dark" size="sm">
+                          Apple
+                        </Badge>
+                      )}
+                      {u.appleEmail && (
+                        <Text size="xs" c="dimmed" style={{ direction: "ltr" }}>
+                          {u.appleEmail}
+                        </Text>
+                      )}
+                      {u.hasPassword && (
+                        <Badge variant="light" color="gray" size="sm">
+                          كلمة مرور
+                        </Badge>
+                      )}
+                    </Stack>
                   </Table.Td>
                   {isAdmin && (
                     <Table.Td>
