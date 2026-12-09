@@ -20,6 +20,8 @@ const MAP = {
   accountAdd: "account-plus",
   menu: "menu",
   refresh: "refresh",
+  // «تحميل» on a series / lesson the candidate has not downloaded yet.
+  download: "download",
   // Start a series over — distinct from `refresh`, which means "sync".
   restart: "restart",
   list: "format-list-numbered",

@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from "expo-file-system";
-import { AppState } from "react-native";
+import * as LegacyFileSystem from "expo-file-system/legacy";
+import { AppState, Platform } from "react-native";
 import { api, apiFetch } from "../api/client";
 import type { ApiQuestion, ApiSign, Manifest } from "../api/types";
 import { API_URL } from "../config";
@@ -10,11 +11,20 @@ import {
   setMeta,
   type QuestionRow,
 } from "../db";
+import {
+  markWanted,
+  WANTED_LESSON,
+  WANTED_SERIES,
+  type DownloadKind,
+} from "../db/downloads";
 
 // Sync engine (see architecture skill):
-// manifest w/ If-None-Match → 304 = done. Else upsert rows, prune absentees,
-// signed URLs in batches of 20, per-question `downloaded` flag (RESUMABLE),
-// flip content_version ONLY when every file is on disk. Silent-fail offline.
+// manifest w/ If-None-Match → 304 = catalogue unchanged. Else upsert rows,
+// prune absentees. Then, either way, fetch the files of everything the phone
+// KEEPS (car series + whatever the candidate pressed «تحميل» on — owner
+// decision 2026-12-09), signed URLs in batches of 20, per-question
+// `downloaded` flag (RESUMABLE), flip content_version ONLY when every kept
+// file is on disk. Silent-fail offline.
 
 export interface SyncProgress {
   phase: "checking" | "data" | "media";
@@ -46,6 +56,22 @@ const RETRY_MAX_MS = 5 * 60 * 1000;
  */
 const QUESTION_COMPLETE = `image_path IS NOT NULL AND audio_path IS NOT NULL
   AND (correction_audio_key IS NULL OR correction_audio_path IS NOT NULL)`;
+
+/** A file a question still lacks — the opposite of QUESTION_COMPLETE, on `q`. */
+const QUESTION_MISSING = `(q.image_path IS NULL OR q.audio_path IS NULL
+  OR (q.correction_audio_key IS NOT NULL AND q.correction_audio_path IS NULL))`;
+
+/** A file a sign still lacks (audio is optional on a sign), on `g`. */
+const SIGN_MISSING = `(g.image_path IS NULL
+  OR (g.audio_key IS NOT NULL AND g.audio_path IS NULL))`;
+
+// Files fetched at once. On iOS every file of an item is handed over in one go
+// — they run in the system's background download session, which keeps going
+// while the app is in the background, and a file not yet handed over would
+// wait until the app came back. Android has no such limit (the app keeps
+// running in the background), and each download there opens its own HTTP
+// client, so a few at a time is plenty.
+const ANDROID_PARALLEL = 4;
 
 let running = false;
 // Set by requestSync() when a sync was already running: that run fetched its
@@ -153,6 +179,26 @@ export function subscribeSyncStatus(listener: () => void): () => void {
   return () => {
     statusListeners.delete(listener);
   };
+}
+
+/**
+ * Series and lessons whose files are being fetched right now, whoever started
+ * it — a «تحميل» press or the sync working through what the phone keeps. Also
+ * what stops the two from fetching the same item twice at once.
+ */
+const inFlight = new Set<string>();
+
+function itemKey(kind: DownloadKind, id: number): string {
+  return `${kind}:${id}`;
+}
+
+export function isDownloading(kind: DownloadKind, id: number): boolean {
+  return inFlight.has(itemKey(kind, id));
+}
+
+/** A new status object, so every screen watching re-reads its cards. */
+function bump(): void {
+  setStatus({ ...status });
 }
 
 function chunk<T>(items: T[], size: number): T[][] {
@@ -285,6 +331,434 @@ function upsertQuestions(rows: ApiQuestion[]): void {
   });
 }
 
+/** Every question of one series, replacing whatever the phone had. */
+async function refreshSeriesRows(seriesId: number): Promise<void> {
+  const all = await api<{ questions: ApiQuestion[] }>(
+    `/content/series/${seriesId}/questions`,
+  );
+  db.withTransactionSync(() => {
+    const ids = all.questions.map((q) => q.id);
+    if (ids.length === 0) {
+      db.runSync("DELETE FROM questions WHERE series_id = ?", seriesId);
+    } else {
+      const ph = ids.map(() => "?").join(",");
+      db.runSync(
+        `DELETE FROM questions WHERE series_id = ? AND id NOT IN (${ph})`,
+        seriesId,
+        ...ids,
+      );
+    }
+  });
+  upsertQuestions(all.questions);
+}
+
+/**
+ * One lesson's signs, replacing whatever the phone had. A sign whose picture
+ * or sound key is unchanged keeps its file, so a lesson edited in the panel
+ * does not flash back to "not downloaded" while nothing it shows has changed.
+ */
+async function refreshLessonSigns(lessonId: number): Promise<void> {
+  const { signs } = await api<{ signs: ApiSign[] }>(
+    `/content/lessons/${lessonId}/signs`,
+  );
+  db.withTransactionSync(() => {
+    const before = new Map(
+      db
+        .getAllSync<{
+          id: number;
+          image_key: string;
+          audio_key: string | null;
+          image_path: string | null;
+          audio_path: string | null;
+        }>(
+          `SELECT id, image_key, audio_key, image_path, audio_path
+             FROM lesson_signs WHERE lesson_id = ?`,
+          lessonId,
+        )
+        .map((r) => [r.id, r]),
+    );
+    db.runSync("DELETE FROM lesson_signs WHERE lesson_id = ?", lessonId);
+    for (const s of signs) {
+      const old = before.get(s.id);
+      db.runSync(
+        `INSERT INTO lesson_signs
+           (id, lesson_id, order_num, name, image_key, audio_key, image_path, audio_path)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        s.id,
+        s.lessonId,
+        s.orderNum,
+        s.name,
+        s.imageKey,
+        s.audioKey,
+        old && old.image_key === s.imageKey ? old.image_path : null,
+        old && old.audio_key === s.audioKey ? old.audio_path : null,
+      );
+    }
+  });
+}
+
+/**
+ * One file to fetch + the UPDATE that records its local path. `question`
+ * marks the files a quiz question waits for (QUESTION_COMPLETE).
+ */
+interface Job {
+  key: string;
+  sql: string;
+  id: number;
+  question?: true;
+}
+
+/** Picture, sound and correction voice of each question, in order. */
+function seriesJobs(seriesId: number): Job[] {
+  const jobs: Job[] = [];
+  for (const q of db.getAllSync<QuestionRow>(
+    `SELECT q.* FROM questions q WHERE q.series_id = ? AND ${QUESTION_MISSING}
+      ORDER BY q.order_num`,
+    seriesId,
+  )) {
+    if (q.image_path === null) {
+      jobs.push({
+        key: q.image_key,
+        sql: "UPDATE questions SET image_path = ? WHERE id = ?",
+        id: q.id,
+        question: true,
+      });
+    }
+    if (q.audio_path === null) {
+      jobs.push({
+        key: q.audio_key,
+        sql: "UPDATE questions SET audio_path = ? WHERE id = ?",
+        id: q.id,
+        question: true,
+      });
+    }
+    if (q.correction_audio_key !== null && q.correction_audio_path === null) {
+      jobs.push({
+        key: q.correction_audio_key,
+        sql: "UPDATE questions SET correction_audio_path = ? WHERE id = ?",
+        id: q.id,
+        question: true,
+      });
+    }
+  }
+  return jobs;
+}
+
+function lessonJobs(lessonId: number): Job[] {
+  const jobs: Job[] = [];
+  for (const g of db.getAllSync<{
+    id: number;
+    image_key: string;
+    audio_key: string | null;
+    image_path: string | null;
+    audio_path: string | null;
+  }>(
+    `SELECT g.id, g.image_key, g.audio_key, g.image_path, g.audio_path
+       FROM lesson_signs g WHERE g.lesson_id = ? AND ${SIGN_MISSING}
+      ORDER BY g.order_num`,
+    lessonId,
+  )) {
+    if (g.image_path === null) {
+      jobs.push({
+        key: g.image_key,
+        sql: "UPDATE lesson_signs SET image_path = ? WHERE id = ?",
+        id: g.id,
+      });
+    }
+    if (g.audio_key !== null && g.audio_path === null) {
+      jobs.push({
+        key: g.audio_key,
+        sql: "UPDATE lesson_signs SET audio_path = ? WHERE id = ?",
+        id: g.id,
+      });
+    }
+  }
+  return jobs;
+}
+
+/**
+ * Lesson covers and folder icons. Always downloaded — they are small, and a
+ * card the candidate has not downloaded yet still needs its picture to say
+ * what it is.
+ */
+function artworkJobs(): Job[] {
+  const jobs: Job[] = [];
+  for (const l of db.getAllSync<{ id: number; image_key: string }>(
+    "SELECT id, image_key FROM lessons WHERE image_key IS NOT NULL AND image_path IS NULL",
+  )) {
+    jobs.push({
+      key: l.image_key,
+      sql: "UPDATE lessons SET image_path = ? WHERE id = ?",
+      id: l.id,
+    });
+  }
+  for (const c of db.getAllSync<{ id: number; icon_key: string }>(
+    "SELECT id, icon_key FROM lesson_categories WHERE icon_key IS NOT NULL AND icon_path IS NULL",
+  )) {
+    jobs.push({
+      key: c.icon_key,
+      sql: "UPDATE lesson_categories SET icon_path = ? WHERE id = ?",
+      id: c.id,
+    });
+  }
+  return jobs;
+}
+
+function jobsFor(kind: DownloadKind, id: number): Job[] {
+  return kind === "series" ? seriesJobs(id) : lessonJobs(id);
+}
+
+function recordJob(job: Job, uri: string): void {
+  db.runSync(job.sql, uri, job.id);
+  // Flag each question the moment its LAST file lands: the series page counts
+  // these to fill its card, and an interrupted download keeps what it finished.
+  if (job.question) {
+    db.runSync(
+      `UPDATE questions SET downloaded = 1 WHERE id = ? AND ${QUESTION_COMPLETE}`,
+      job.id,
+    );
+  }
+}
+
+/**
+ * Fetch one file to `file`.
+ *
+ * Never written straight under its final name: a transfer cut off half-way
+ * would leave a truncated file there, and every later sync would take it for
+ * a finished one (it only checks that the file exists). The `.part` file is
+ * renamed once it is whole.
+ */
+async function downloadTo(url: string, file: File): Promise<void> {
+  const part = new File(file.parentDirectory, `${file.name}.part`);
+  if (part.exists) part.delete();
+  if (Platform.OS === "ios") {
+    // The legacy API's BACKGROUND session: the transfer runs in the system's
+    // own download process, so it carries on while the app is in the
+    // background (owner request 2026-12-09). The newer File API uses
+    // URLSession.shared, which iOS suspends together with the app.
+    const result = await LegacyFileSystem.downloadAsync(url, part.uri, {
+      sessionType: LegacyFileSystem.FileSystemSessionType.BACKGROUND,
+    });
+    // That API saves the body whatever the status — an expired signed url
+    // would otherwise be stored as the "picture".
+    if (result.status < 200 || result.status >= 300) {
+      if (part.exists) part.delete();
+      throw new Error(`HTTP ${result.status}`);
+    }
+  } else {
+    // Android keeps the app's JavaScript running in the background, so the
+    // ordinary download already continues when the candidate switches apps.
+    await File.downloadFileAsync(url, part, { idempotent: true });
+  }
+  if (file.exists) file.delete();
+  part.move(file);
+}
+
+/** Runs `work` over `items`, at most `limit` at a time. */
+async function inParallel<T>(
+  items: T[],
+  limit: number,
+  work: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const lanes = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const item = items[next++]!;
+      await work(item);
+    }
+  });
+  await Promise.all(lanes);
+}
+
+/**
+ * Fetch every file of `jobs` that is not on the phone yet, recording each one
+ * as it lands. Returns how many failed. Files already on disk (a key two rows
+ * share, or a repair whose rows were re-created) are recorded without a
+ * network call.
+ */
+async function fetchJobs(jobs: Job[], onFile: () => void): Promise<number> {
+  const byKey = new Map<string, Job[]>();
+  for (const job of jobs) {
+    const file = mediaFileFor(job.key);
+    if (file.exists) {
+      recordJob(job, file.uri);
+      onFile();
+      continue;
+    }
+    const same = byKey.get(job.key);
+    if (same) same.push(job);
+    else byKey.set(job.key, [job]);
+  }
+  if (byKey.size === 0) return 0;
+
+  // Every signed url first, so the whole item can be handed over at once (see
+  // ANDROID_PARALLEL). A batch that fails leaves its files without a url;
+  // they count as failed below and the next sync tries them again.
+  const keys = [...byKey.keys()];
+  const urls: Record<string, string> = {};
+  for (const batch of chunk(keys, MEDIA_BATCH)) {
+    try {
+      const r = await api<{ urls: Record<string, string> }>(
+        "/content/media-urls",
+        { method: "POST", json: { keys: batch } },
+      );
+      Object.assign(urls, r.urls);
+    } catch {
+      // counted as failures below
+    }
+  }
+
+  let failed = 0;
+  await inParallel(
+    keys,
+    Platform.OS === "ios" ? keys.length : ANDROID_PARALLEL,
+    async (key) => {
+      const waiting = byKey.get(key)!;
+      try {
+        const url = urls[key];
+        if (!url) throw new Error("missing url");
+        const file = mediaFileFor(key);
+        // Local-storage urls are relative — resolve against the API host we
+        // are actually talking to (survives changing networks).
+        await downloadTo(url.startsWith("/") ? `${API_URL}${url}` : url, file);
+        for (const job of waiting) recordJob(job, file.uri);
+      } catch {
+        failed += waiting.length;
+      }
+      for (let i = 0; i < waiting.length; i++) onFile();
+    },
+  );
+  return failed;
+}
+
+/**
+ * Fetch the missing files of one series or lesson. Skipped (returns -1) when
+ * that item is already being fetched — by a «تحميل» press or by the sync.
+ */
+async function downloadItem(
+  kind: DownloadKind,
+  id: number,
+  opts: { refresh: boolean; onFile?: () => void },
+): Promise<{ failed: number; total: number } | null> {
+  const key = itemKey(kind, id);
+  if (inFlight.has(key)) return null;
+  inFlight.add(key);
+  bump();
+  try {
+    if (opts.refresh) {
+      if (kind === "series") await refreshSeriesRows(id);
+      else await refreshLessonSigns(id);
+    }
+    // Read now, not when the sync planned its run: a «تحميل» press may have
+    // fetched part of this item in the meantime.
+    const jobs = jobsFor(kind, id);
+    const failed = await fetchJobs(jobs, () => {
+      opts.onFile?.();
+      bump();
+    });
+    return { failed, total: jobs.length };
+  } finally {
+    inFlight.delete(key);
+    bump();
+  }
+}
+
+export type DownloadResult = "done" | "partial" | "offline" | "busy";
+
+/**
+ * «تحميل» on a series or lesson card: keep it on this phone from now on, and
+ * fetch it right away — even while a sync is busy with something else, so the
+ * candidate never waits behind the car series downloading by themselves.
+ * The question / sign list is re-read from the server first: it is only kept
+ * up to date for items the phone keeps, so it may be stale or missing.
+ */
+export async function requestDownload(
+  kind: DownloadKind,
+  id: number,
+): Promise<DownloadResult> {
+  markWanted(kind, id);
+  try {
+    const r = await downloadItem(kind, id, { refresh: true });
+    if (r === null) return "busy";
+    if (r.failed === 0) return "done";
+    return r.failed === r.total ? "offline" : "partial";
+  } catch {
+    // The list could not be fetched — no connection, or the server is down.
+    return "offline";
+  }
+}
+
+/**
+ * Step 4 of a sync: the missing files of every series and lesson the phone
+ * keeps, then the lesson covers and folder icons. Item by item, in the order
+ * the pages list them, car first — so series 1 is whole, corrections included,
+ * before series 2 starts (owner request 2026-12-02). Returns how many failed.
+ */
+async function downloadKept(
+  report: (p: SyncProgress) => void,
+): Promise<number> {
+  const items: { kind: DownloadKind; id: number; files: number }[] = [];
+  for (const { id } of db.getAllSync<{ id: number }>(
+    `SELECT s.id FROM series s
+      WHERE s.locked = 0 AND ${WANTED_SERIES}
+        AND EXISTS (SELECT 1 FROM questions q
+                     WHERE q.series_id = s.id AND ${QUESTION_MISSING})
+      ORDER BY CASE s.category WHEN 'B' THEN 0 ELSE 1 END, s.category,
+               s.order_num`,
+  )) {
+    items.push({ kind: "series", id, files: seriesJobs(id).length });
+  }
+  for (const { id } of db.getAllSync<{ id: number }>(
+    `SELECT l.id FROM lessons l
+      WHERE l.locked = 0 AND ${WANTED_LESSON}
+        AND EXISTS (SELECT 1 FROM lesson_signs g
+                     WHERE g.lesson_id = l.id AND ${SIGN_MISSING})
+      ORDER BY l.category_id, l.order_num`,
+  )) {
+    items.push({ kind: "lesson", id, files: lessonJobs(id).length });
+  }
+  const artwork = artworkJobs();
+
+  const total = items.reduce((n, i) => n + i.files, 0) + artwork.length;
+  let done = 0;
+  let failed = 0;
+  const step = (n = 1) => {
+    done = Math.min(done + n, total);
+    report({ phase: "media", done, total });
+  };
+  report({ phase: "media", done, total });
+
+  for (const item of items) {
+    const r = await downloadItem(item.kind, item.id, {
+      refresh: false,
+      onFile: () => step(),
+    });
+    // Already being fetched by a «تحميل» press, which reports for itself.
+    if (r === null) step(item.files);
+    else failed += r.failed;
+  }
+  failed += await fetchJobs(artwork, () => step());
+  // A question counts as downloaded only when all its files are on disk.
+  db.runSync(`UPDATE questions SET downloaded = 1 WHERE ${QUESTION_COMPLETE}`);
+  return failed;
+}
+
+/** Files the phone should hold and does not: kept items + covers and icons. */
+function keptFilesMissing(): number {
+  return (
+    db.getFirstSync<{ n: number }>(
+      `SELECT (SELECT COUNT(*) FROM questions q JOIN series s ON s.id = q.series_id
+                WHERE ${WANTED_SERIES} AND ${QUESTION_MISSING})
+            + (SELECT COUNT(*) FROM lesson_signs g JOIN lessons l ON l.id = g.lesson_id
+                WHERE ${WANTED_LESSON} AND ${SIGN_MISSING})
+            + (SELECT COUNT(*) FROM lessons
+                WHERE image_key IS NOT NULL AND image_path IS NULL)
+            + (SELECT COUNT(*) FROM lesson_categories
+                WHERE icon_key IS NOT NULL AND icon_path IS NULL) AS n`,
+    )?.n ?? 0
+  );
+}
+
 /**
  * Why the last sync failed, for the repair screen. Null once one succeeds.
  * A network drop and a bug in this file are not the same thing and must not
@@ -364,7 +838,12 @@ async function syncOnce(
     });
     if (res.status === 304) {
       setMeta("last_sync", new Date().toISOString());
-      return "up-to-date";
+      // The catalogue is unchanged, but a series the candidate asked for may
+      // still be missing files (the app was closed half-way, the connection
+      // dropped). A 304 used to end the run here, which was fine only while
+      // every file belonged to the catalogue's own all-or-nothing download.
+      const failed = await downloadKept(report);
+      return failed === 0 && keptFilesMissing() === 0 ? "up-to-date" : "partial";
     }
     if (!res.ok) return "offline";
     const manifest = (await res.json()) as Manifest;
@@ -532,9 +1011,18 @@ async function syncOnce(
       }
     });
 
-    // 3. Fetch changed questions per unlocked series (updatedAt > last_sync);
-    //    fall back to a full fetch when local count drifts (covers deletions).
-    const unlocked = manifest.series.filter((s) => !s.locked);
+    // 3. Fetch changed questions per unlocked series the phone KEEPS
+    //    (updatedAt > last_sync); fall back to a full fetch when the local count
+    //    drifts (covers deletions). A series nobody pressed «تحميل» on is
+    //    skipped: requestDownload reads its full list fresh when that happens.
+    const wantedSeries = new Set(
+      db
+        .getAllSync<{ id: number }>(`SELECT s.id FROM series s WHERE ${WANTED_SERIES}`)
+        .map((r) => r.id),
+    );
+    const unlocked = manifest.series.filter(
+      (s) => !s.locked && wantedSeries.has(s.id),
+    );
     report({ phase: "data", done: 0, total: unlocked.length });
     let fetched = 0;
     for (const s of unlocked) {
@@ -548,204 +1036,31 @@ async function syncOnce(
           "SELECT COUNT(*) AS n FROM questions WHERE series_id = ?",
           s.id,
         )?.n ?? 0;
-      if (local !== s.questionCount) {
-        const all = await api<{ questions: ApiQuestion[] }>(
-          `/content/series/${s.id}/questions`,
-        );
-        db.withTransactionSync(() => {
-          const ids = all.questions.map((q) => q.id);
-          if (ids.length === 0) {
-            db.runSync("DELETE FROM questions WHERE series_id = ?", s.id);
-          } else {
-            const ph = ids.map(() => "?").join(",");
-            db.runSync(
-              `DELETE FROM questions WHERE series_id = ? AND id NOT IN (${ph})`,
-              s.id,
-              ...ids,
-            );
-          }
-        });
-        upsertQuestions(all.questions);
-      }
+      if (local !== s.questionCount) await refreshSeriesRows(s.id);
       fetched += 1;
       report({ phase: "data", done: fetched, total: unlocked.length });
     }
 
-    // 3b. Fetch signs for new/changed unlocked lessons (full replace per lesson).
-    for (const l of manifest.lessons.filter((x) => !x.locked)) {
+    // 3b. Signs of new/changed lessons the phone keeps (full list per lesson).
+    const wantedLessons = new Set(
+      db
+        .getAllSync<{ id: number }>(`SELECT l.id FROM lessons l WHERE ${WANTED_LESSON}`)
+        .map((r) => r.id),
+    );
+    for (const l of manifest.lessons.filter(
+      (x) => !x.locked && wantedLessons.has(x.id),
+    )) {
       const prev = localLessonState.get(l.id);
       const changed =
         !prev || prev.updated_at !== l.updatedAt || prev.n !== l.signCount;
-      if (!changed) continue;
-      const { signs } = await api<{ signs: ApiSign[] }>(
-        `/content/lessons/${l.id}/signs`,
-      );
-      db.withTransactionSync(() => {
-        db.runSync("DELETE FROM lesson_signs WHERE lesson_id = ?", l.id);
-        for (const s of signs) {
-          db.runSync(
-            `INSERT INTO lesson_signs
-               (id, lesson_id, order_num, name, image_key, audio_key, image_path, audio_path)
-             VALUES (?, ?, ?, ?, ?, ?, NULL, NULL)`,
-            s.id,
-            s.lessonId,
-            s.orderNum,
-            s.name,
-            s.imageKey,
-            s.audioKey,
-          );
-        }
-      });
+      if (changed) await refreshLessonSigns(l.id);
     }
 
-    // 4. Download missing media, batching signed URLs 20 keys at a time.
-    //
-    // SERIES BY SERIES, each question's picture, sound and correction voice
-    // together (owner request 2026-12-02) — in the order the series pages list
-    // them, car (B) first. Series 1 is therefore complete, corrections
-    // included, before series 2 starts, and a candidate can work through it
-    // while the rest is still arriving. Lessons come after every series.
-    const pending = db.getAllSync<QuestionRow>(
-      `SELECT q.* FROM questions q LEFT JOIN series s ON s.id = q.series_id
-        WHERE q.image_path IS NULL OR q.audio_path IS NULL
-           OR (q.correction_audio_key IS NOT NULL
-               AND q.correction_audio_path IS NULL)
-        ORDER BY CASE s.category WHEN 'B' THEN 0 ELSE 1 END, s.category,
-                 s.order_num, q.series_id, q.order_num`,
-    );
-    // A job = one file to fetch + the UPDATE that records its local path.
-    // `question` marks the files a quiz question waits for (QUESTION_COMPLETE).
-    const jobs: { key: string; sql: string; id: number; question?: true }[] =
-      [];
-    for (const q of pending) {
-      if (q.image_path === null) {
-        jobs.push({
-          key: q.image_key,
-          sql: "UPDATE questions SET image_path = ? WHERE id = ?",
-          id: q.id,
-          question: true,
-        });
-      }
-      if (q.audio_path === null) {
-        jobs.push({
-          key: q.audio_key,
-          sql: "UPDATE questions SET audio_path = ? WHERE id = ?",
-          id: q.id,
-          question: true,
-        });
-      }
-      if (q.correction_audio_key !== null && q.correction_audio_path === null) {
-        jobs.push({
-          key: q.correction_audio_key,
-          sql: "UPDATE questions SET correction_audio_path = ? WHERE id = ?",
-          id: q.id,
-          question: true,
-        });
-      }
-    }
-    for (const s of db.getAllSync<{ id: number; image_key: string }>(
-      "SELECT id, image_key FROM lesson_signs WHERE image_path IS NULL",
-    )) {
-      jobs.push({
-        key: s.image_key,
-        sql: "UPDATE lesson_signs SET image_path = ? WHERE id = ?",
-        id: s.id,
-      });
-    }
-    for (const s of db.getAllSync<{ id: number; audio_key: string }>(
-      "SELECT id, audio_key FROM lesson_signs WHERE audio_key IS NOT NULL AND audio_path IS NULL",
-    )) {
-      jobs.push({
-        key: s.audio_key,
-        sql: "UPDATE lesson_signs SET audio_path = ? WHERE id = ?",
-        id: s.id,
-      });
-    }
-    for (const l of db.getAllSync<{ id: number; image_key: string }>(
-      "SELECT id, image_key FROM lessons WHERE image_key IS NOT NULL AND image_path IS NULL",
-    )) {
-      jobs.push({
-        key: l.image_key,
-        sql: "UPDATE lessons SET image_path = ? WHERE id = ?",
-        id: l.id,
-      });
-    }
-    for (const c of db.getAllSync<{ id: number; icon_key: string }>(
-      "SELECT id, icon_key FROM lesson_categories WHERE icon_key IS NOT NULL AND icon_path IS NULL",
-    )) {
-      jobs.push({
-        key: c.icon_key,
-        sql: "UPDATE lesson_categories SET icon_path = ? WHERE id = ?",
-        id: c.id,
-      });
-    }
-    const total = jobs.length;
-    let done = 0;
-    let failed = 0;
-    report({ phase: "media", done, total });
+    // 4. The files of everything the phone keeps.
+    const failed = await downloadKept(report);
 
-    for (const batch of chunk(jobs, MEDIA_BATCH)) {
-      let urls: Record<string, string>;
-      try {
-        const r = await api<{ urls: Record<string, string> }>(
-          "/content/media-urls",
-          { method: "POST", json: { keys: batch.map((j) => j.key) } },
-        );
-        urls = r.urls;
-      } catch {
-        failed += batch.length;
-        continue;
-      }
-      for (const job of batch) {
-        try {
-          const file = mediaFileFor(job.key);
-          if (!file.exists) {
-            const url = urls[job.key];
-            if (!url) throw new Error("missing url");
-            // Local-storage urls are relative — resolve against the API host we
-            // are actually talking to (survives changing networks).
-            await File.downloadFileAsync(
-              url.startsWith("/") ? `${API_URL}${url}` : url,
-              file,
-            );
-          }
-          db.runSync(job.sql, file.uri, job.id);
-          // Flag each question the moment its LAST file lands, not once the
-          // whole batch is over: the series page counts these to fill its
-          // per-card loader, and an interrupted sync keeps what it finished.
-          if (job.question) {
-            db.runSync(
-              `UPDATE questions SET downloaded = 1
-                WHERE id = ? AND ${QUESTION_COMPLETE}`,
-              job.id,
-            );
-          }
-        } catch {
-          failed += 1;
-        }
-        done += 1;
-        report({ phase: "media", done, total });
-      }
-    }
-    // A question counts as downloaded only when all its files are on disk.
-    db.runSync(`UPDATE questions SET downloaded = 1 WHERE ${QUESTION_COMPLETE}`);
-
-    // 5. Flip the local version ONLY when everything is on disk.
-    const remaining =
-      db.getFirstSync<{ n: number }>(
-        `SELECT (SELECT COUNT(*) FROM questions WHERE downloaded = 0)
-              + (SELECT COUNT(*) FROM questions
-                  WHERE correction_audio_key IS NOT NULL
-                    AND correction_audio_path IS NULL)
-              + (SELECT COUNT(*) FROM lesson_signs WHERE image_path IS NULL)
-              + (SELECT COUNT(*) FROM lesson_signs
-                  WHERE audio_key IS NOT NULL AND audio_path IS NULL)
-              + (SELECT COUNT(*) FROM lessons
-                  WHERE image_key IS NOT NULL AND image_path IS NULL)
-              + (SELECT COUNT(*) FROM lesson_categories
-                  WHERE icon_key IS NOT NULL AND icon_path IS NULL) AS n`,
-      )?.n ?? 0;
-    if (failed === 0 && remaining === 0) {
+    // 5. Flip the local version ONLY when every kept file is on disk.
+    if (failed === 0 && keptFilesMissing() === 0) {
       lastError = null;
       setMeta("content_version", String(manifest.version));
       if (newEtag) setMeta("manifest_etag", newEtag);

@@ -13,8 +13,9 @@ import { listSeries, type LicenceCategory, type SeriesRow } from "@/db";
 import { Icon } from "@/components/Icon";
 import { LICENCE_TITLE } from "@/licence";
 import { bestScoresBySeries, type BestScore } from "@/db/attempts";
+import { wantedIds } from "@/db/downloads";
 import { downloadedCountsBySeries } from "@/db/questions";
-import { runSync } from "@/sync/engine";
+import { isDownloading, requestDownload } from "@/sync/engine";
 import { useSyncStatus } from "@/sync/useSyncStatus";
 import { colors, font, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
@@ -37,13 +38,16 @@ export default function ExamListScreen() {
 
   const [series, setSeries] = useState<SeriesRow[]>([]);
   const [ready, setReady] = useState<Map<number, number>>(new Map());
+  const [wanted, setWanted] = useState<Set<number>>(new Set());
   const [best, setBest] = useState<Map<number, BestScore>>(new Map());
-  const [retryOffline, setRetryOffline] = useState(false);
+  // Series whose last «تحميل» found no connection.
+  const [offline, setOffline] = useState<Set<number>>(new Set());
   const sync = useSyncStatus();
 
   const readContent = useCallback(() => {
     setSeries(listSeries(category));
     setReady(downloadedCountsBySeries());
+    setWanted(wantedIds("series"));
   }, [category]);
 
   // Re-read on focus so a new best score shows right after finishing a quiz.
@@ -59,8 +63,6 @@ export default function ExamListScreen() {
   // progress tick so each card fills up live, and once more when it ends.
   useEffect(() => {
     readContent();
-    // A new attempt is under way — an old "no connection" no longer applies.
-    if (sync.running) setRetryOffline(false);
   }, [sync, readContent]);
 
   const open = (s: SeriesRow) => {
@@ -68,12 +70,20 @@ export default function ExamListScreen() {
     else router.push(`/quiz/${s.id}`);
   };
 
-  // An incomplete series resumes its download from its own card: the engine
-  // skips every file already on disk, so this only fetches what is missing.
-  const retry = async () => {
-    setRetryOffline(false);
-    const result = await runSync();
-    setRetryOffline(result === "offline");
+  // «تحميل» (owner decision 2026-12-09: moto / truck / bus series download on
+  // request), and also how an interrupted series resumes from its card — the
+  // engine skips every file already on disk, so this fetches only what is
+  // missing. Car series still download by themselves.
+  const download = async (id: number) => {
+    setOffline((prev) => {
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
+    const result = await requestDownload("series", id);
+    if (result === "offline") {
+      setOffline((prev) => new Set(prev).add(id));
+    }
   };
 
   return (
@@ -98,15 +108,20 @@ export default function ExamListScreen() {
             const readyCount = ready.get(s.id) ?? 0;
             // Owner rule (2026-09-21): a series opens only at 40/40. The quiz
             // plays downloaded questions only, so a partial one would be a
-            // short, broken exam. While a sync runs the card shows a loader;
-            // if the sync ended short (lost connection), tapping resumes it.
+            // short, broken exam. While it downloads the card shows a loader;
+            // if that ended short (lost connection), tapping resumes it.
             const incomplete = !locked && readyCount < s.question_count;
-            const loading = incomplete && sync.running;
+            // Car series are always kept; the others once «تحميل» is pressed.
+            const kept = s.category === "B" || wanted.has(s.id);
+            const active = isDownloading("series", s.id);
+            // A kept series waiting its turn in a running sync loads too.
+            const loading = incomplete && (active || (kept && sync.running));
+            const notDownloaded = incomplete && !kept && !active;
             const score = best.get(s.id);
             return (
               <Pressable
                 key={s.id}
-                onPress={() => (incomplete ? void retry() : open(s))}
+                onPress={() => (incomplete ? void download(s.id) : open(s))}
                 disabled={loading}
                 accessibilityState={{ busy: loading, disabled: loading }}
                 style={({ pressed }) => [
@@ -119,6 +134,11 @@ export default function ExamListScreen() {
                   <View style={styles.lockChip}>
                     <Icon name="lock" size={13} color={colors.premium} />
                     <Text style={styles.lockChipText}>مقفل</Text>
+                  </View>
+                ) : notDownloaded ? (
+                  <View style={styles.left}>
+                    <Icon name="download" size={22} color={colors.exam} />
+                    <Text style={styles.play}>تحميل</Text>
                   </View>
                 ) : incomplete ? (
                   <View style={styles.left}>
@@ -162,17 +182,19 @@ export default function ExamListScreen() {
                   <Text style={styles.cardMeta}>
                     {locked
                       ? `${s.question_count} سؤال`
-                      : loading
-                        ? "جاري تحميل السلسلة…"
-                        : incomplete
-                          ? retryOffline
-                            ? "لا يوجد اتصال — اضغط لإعادة المحاولة"
-                            : "التحميل غير مكتمل — اضغط لإكماله"
-                          : score
-                            ? `أفضل نتيجة · ${readyCount} سؤال`
-                            : `${readyCount} سؤال جاهز`}
+                      : notDownloaded
+                        ? `${s.question_count} سؤال · اضغط للتحميل`
+                        : loading
+                          ? "جاري تحميل السلسلة…"
+                          : incomplete
+                            ? offline.has(s.id)
+                              ? "لا يوجد اتصال — اضغط لإعادة المحاولة"
+                              : "التحميل غير مكتمل — اضغط لإكماله"
+                            : score
+                              ? `أفضل نتيجة · ${readyCount} سؤال`
+                              : `${readyCount} سؤال جاهز`}
                   </Text>
-                  {incomplete && (
+                  {incomplete && !notDownloaded && (
                     <View style={styles.track}>
                       {/* scaleX, not width: no layout pass per downloaded file */}
                       <View

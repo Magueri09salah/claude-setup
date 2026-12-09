@@ -91,54 +91,6 @@ export function downloadedSignCountsByLesson(): Map<number, number> {
   return new Map(rows.map((r) => [r.lesson_id, r.n]));
 }
 
-export interface DownloadState {
-  ready: number;
-  total: number;
-}
-
-/**
- * Signs ready vs expected for each category, counting its WHOLE SUBTREE.
- *
- * A category row is a door to everything beneath it, so it has to report the
- * same thing a series card does (owner decision 2026-09-28): a top-level
- * التشوير الطرقي is only ready once every sign in every lesson under it is
- * on disk, however deep the tree goes.
- *
- * VIDEOS lessons are excluded — they stream and are never downloaded, so
- * counting them would leave a category permanently short of its total.
- */
-export function signProgressByCategory(): Map<number, DownloadState> {
-  const cats = db.getAllSync<{ id: number; parent_id: number | null }>(
-    "SELECT id, parent_id FROM lesson_categories",
-  );
-  const lessons = db.getAllSync<{
-    id: number;
-    category_id: number;
-    sign_count: number;
-  }>("SELECT id, category_id, sign_count FROM lessons WHERE kind = 'SIGNS'");
-  const ready = downloadedSignCountsByLesson();
-
-  const parent = new Map(cats.map((c) => [c.id, c.parent_id]));
-  const out = new Map<number, DownloadState>();
-  for (const c of cats) out.set(c.id, { ready: 0, total: 0 });
-
-  for (const lesson of lessons) {
-    // Clamped: a stale sign_count from an older manifest must never let a
-    // card report 41/40 and look broken.
-    const got = Math.min(ready.get(lesson.id) ?? 0, lesson.sign_count);
-    let cursor: number | null = lesson.category_id;
-    // Depth guard: a corrupt parent chain must not spin for ever.
-    for (let hops = 0; cursor !== null && hops < 10; hops++) {
-      const entry = out.get(cursor);
-      if (!entry) break;
-      entry.ready += got;
-      entry.total += lesson.sign_count;
-      cursor = parent.get(cursor) ?? null;
-    }
-  }
-  return out;
-}
-
 export function listSigns(lessonId: number): SignRow[] {
   return db.getAllSync<SignRow>(
     "SELECT * FROM lesson_signs WHERE lesson_id = ? ORDER BY order_num ASC",

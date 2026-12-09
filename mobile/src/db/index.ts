@@ -100,7 +100,36 @@ export function migrate(): void {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+
+    -- What the candidate chose to keep on the phone (owner decision
+    -- 2026-12-09): car (B) series download by themselves, but a moto / truck /
+    -- bus series and a sign lesson download only once their «تحميل» is
+    -- pressed. kind = 'series' | 'lesson'. Deliberately NOT cleared by the
+    -- repair button, so a repair brings back exactly what the phone had.
+    CREATE TABLE IF NOT EXISTS downloads (
+      kind TEXT NOT NULL,
+      item_id INTEGER NOT NULL,
+      PRIMARY KEY (kind, item_id)
+    );
   `);
+
+  // Phones that already hold A/C/D series or sign lessons (every version up to
+  // 1.0.1 downloaded everything) keep them, and keep receiving their updates,
+  // instead of losing them behind a «تحميل» button. Runs once.
+  if (getMeta("downloads_backfilled") === null) {
+    db.withTransactionSync(() => {
+      db.runSync(
+        `INSERT OR IGNORE INTO downloads (kind, item_id)
+         SELECT DISTINCT 'series', series_id FROM questions WHERE downloaded = 1`,
+      );
+      db.runSync(
+        `INSERT OR IGNORE INTO downloads (kind, item_id)
+         SELECT DISTINCT 'lesson', lesson_id FROM lesson_signs
+          WHERE image_path IS NOT NULL`,
+      );
+      setMeta("downloads_backfilled", "1");
+    });
+  }
 
   // Columns added in M4 — guarded ALTERs for databases created by M2 installs.
   for (const ddl of [

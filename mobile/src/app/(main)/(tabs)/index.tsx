@@ -1,32 +1,21 @@
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
-import {
-  Modal,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
-import { useAuth } from "@/auth/AuthContext";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { FeatureCard } from "@/components/FeatureCard";
 import { WelcomeSplash } from "@/components/WelcomeSplash";
-import { Icon } from "@/components/Icon";
 import { LiveSection } from "@/components/LiveSection";
 import { LivesBell } from "@/components/LivesBell";
 import { hasLocalContent, runSync } from "@/sync/engine";
 import { useSyncOutcome } from "@/sync/useSyncStatus";
-import { colors, radius, space, type } from "@/theme/tokens";
+import { colors, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 
 export default function HomeScreen() {
-  const { logout } = useAuth();
   // Whoever ran it — cold start, coming back to the app, an automatic retry —
   // since there is no refresh button here any more (owner request 2026-12-02).
   const { running: syncing, lastResult } = useSyncOutcome();
   // Re-read whenever a sync starts or ends (that is what re-renders this).
   const hasContent = hasLocalContent();
-  const [menuOpen, setMenuOpen] = useState(false);
   // Only ever true on a device with nothing downloaded yet — captured once, so
   // the greeting cannot reappear when the first sync lands mid-session.
   const [greeting, setGreeting] = useState(() => !hasLocalContent());
@@ -53,25 +42,13 @@ export default function HomeScreen() {
   return (
     <ScreenBackground style={styles.screen}>
       <ScrollView contentContainerStyle={styles.content}>
-        {/* Owner layout (2026-09-26): bell on the RIGHT, menu on the LEFT,
-            no greeting, and signing out moved behind the menu button so a
-            mis-tap can no longer end the session. The refresh button that sat
-            beside the menu is GONE (owner request 2026-12-02): content syncs
-            on launch, on coming back to the app, and retries by itself. */}
+        {/* Only the bell, on the RIGHT. The ☰ menu that sat on the left held
+            nothing but تسجيل الخروج, which moved to الإعدادات with a
+            confirmation (owner request 2026-12-09). The refresh button is
+            gone too (2026-12-02): content syncs on launch, on coming back to
+            the app, and retries by itself. */}
         <View style={styles.headerRow}>
-          <View style={styles.headerSide}>
-            <Pressable
-              onPress={() => setMenuOpen(true)}
-              style={styles.iconButton}
-              accessibilityRole="button"
-              accessibilityLabel="القائمة"
-            >
-              <Icon name="menu" size={20} color={colors.text} />
-            </Pressable>
-          </View>
-          <View style={[styles.headerSide, styles.headerEnd]}>
-            <LivesBell />
-          </View>
+          <LivesBell />
         </View>
 
         <Text style={styles.title}>القائمة الرئيسية</Text>
@@ -149,34 +126,6 @@ export default function HomeScreen() {
           <LiveSection />
         </View>
       </ScrollView>
-
-      {/* A sheet rather than an inline button: its one action signs the
-          candidate out, and that deserves a deliberate second tap. */}
-      <Modal
-        visible={menuOpen}
-        animationType="fade"
-        transparent
-        onRequestClose={() => setMenuOpen(false)}
-        supportedOrientations={["portrait", "landscape"]}
-        statusBarTranslucent
-      >
-        <Pressable style={styles.backdrop} onPress={() => setMenuOpen(false)}>
-          {/* Stops a tap INSIDE the card from closing it. */}
-          <Pressable style={styles.menuCard} onPress={() => undefined}>
-            <Pressable
-              onPress={() => {
-                setMenuOpen(false);
-                void logout();
-              }}
-              style={styles.menuItem}
-              accessibilityRole="button"
-            >
-              <Icon name="logout" size={20} color={colors.danger} />
-              <Text style={styles.menuItemText}>تسجيل الخروج</Text>
-            </Pressable>
-          </Pressable>
-        </Pressable>
-      </Modal>
     </ScreenBackground>
   );
 }
@@ -193,13 +142,12 @@ const styles = StyleSheet.create({
     maxWidth: 760,
     alignSelf: "center",
   },
+  // LTR layout (see _layout): flex-end puts the bell on the right.
   headerRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    justifyContent: "flex-end",
   },
-  headerSide: { flexDirection: "row", alignItems: "center", gap: space.sm },
-  headerEnd: { justifyContent: "flex-end" },
   title: {
     ...type.display,
     color: colors.text,
@@ -208,36 +156,6 @@ const styles = StyleSheet.create({
   },
   cards: { gap: space.md },
   liveBlock: { marginTop: space.lg },
-  iconButton: {
-    width: 36,
-    height: 36,
-    borderRadius: radius.pill,
-    backgroundColor: colors.chipBg,
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  backdrop: {
-    flex: 1,
-    backgroundColor: "rgba(0,0,0,0.55)",
-    justifyContent: "flex-start",
-    padding: space.lg,
-    paddingTop: space.xxl * 2,
-  },
-  menuCard: {
-    backgroundColor: colors.surface,
-    borderRadius: radius.lg,
-    borderWidth: 1,
-    borderColor: colors.border,
-    overflow: "hidden",
-  },
-  menuItem: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: space.md,
-    paddingHorizontal: space.lg,
-    height: 56,
-  },
-  menuItemText: { ...type.title, fontSize: 16, color: colors.danger },
   offline: { ...type.label, color: colors.text, textAlign: "right" },
   empty: {
     ...type.body,

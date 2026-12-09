@@ -12,26 +12,29 @@ import {
 import { useOpenLocked } from "@/auth/useOpenLocked";
 import { Icon } from "@/components/Icon";
 import { PressableScale } from "@/components/PressableScale";
+import { wantedIds } from "@/db/downloads";
 import {
   downloadedSignCountsByLesson,
   getCategory,
   listChildCategories,
   listLessons,
-  signProgressByCategory,
-  type DownloadState,
 } from "@/db/lessons";
 import { openCategory } from "@/lessons/nav";
 import { gridBasis, useResponsive } from "@/theme/useResponsive";
 import { accentFor } from "@/theme/lessonAccents";
 import { colors, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
-import { runSync } from "@/sync/engine";
+import { isDownloading, requestDownload } from "@/sync/engine";
 import { useSyncStatus } from "@/sync/useSyncStatus";
 import { useBottomInset } from "@/theme/useScreenInsets";
 
 // Level 2 of 3 (owner sketch 2026-08-07): inside a category (التشوير الطرقي),
 // its lessons are a 2-COLUMN PICTURE GRID — cover image on top, name beneath
 // (علامات المنع / علامة الإجبار …). That cover is why lessons carry an image.
+//
+// A sign lesson downloads from its own card, on request (owner decision
+// 2026-12-09) — «تحميل», then a loader with n/total, then it opens. Video
+// lessons stream, so there is never anything to download for them.
 export default function CategoryScreen() {
   const openLocked = useOpenLocked();
   // Edge-to-edge: the last card would sit under Android's navigation
@@ -43,40 +46,42 @@ export default function CategoryScreen() {
   const id = Number(params.categoryId);
   const category = getCategory(id);
 
-  // Re-read on every sync tick so each card fills up live while the first
-  // download is still running (owner decision 2026-09-28: the app opens
-  // straight onto its content and the download shows up per card, exactly
-  // like سلاسل الامتحان).
+  // Re-read on every sync tick so a downloading card fills up live.
   const sync = useSyncStatus();
   const [children, setChildren] = useState(() => listChildCategories(id));
-  const [childProgress, setChildProgress] = useState<Map<number, DownloadState>>(
-    signProgressByCategory,
-  );
   const [lessons, setLessons] = useState(() => listLessons(id));
   const [ready, setReady] = useState<Map<number, number>>(
     downloadedSignCountsByLesson,
   );
-  const [retryOffline, setRetryOffline] = useState(false);
+  const [wanted, setWanted] = useState(() => wantedIds("lesson"));
+  // Lessons whose last «تحميل» found no connection.
+  const [offline, setOffline] = useState<Set<number>>(new Set());
 
   const readContent = useCallback(() => {
     setChildren(listChildCategories(id));
-    setChildProgress(signProgressByCategory());
     setLessons(listLessons(id));
     setReady(downloadedSignCountsByLesson());
+    setWanted(wantedIds("lesson"));
   }, [id]);
 
   useFocusEffect(readContent);
 
   useEffect(() => {
     readContent();
-    if (sync.running) setRetryOffline(false);
   }, [sync, readContent]);
 
-  // Resumes from this card: the engine skips every file already on disk.
-  const retry = async () => {
-    setRetryOffline(false);
-    const result = await runSync();
-    setRetryOffline(result === "offline");
+  // «تحميل», and also how an interrupted lesson resumes from its card: the
+  // engine skips every file already on disk.
+  const download = async (lessonId: number) => {
+    setOffline((prev) => {
+      const next = new Set(prev);
+      next.delete(lessonId);
+      return next;
+    });
+    const result = await requestDownload("lesson", lessonId);
+    if (result === "offline") {
+      setOffline((prev) => new Set(prev).add(lessonId));
+    }
   };
 
   return (
@@ -94,30 +99,19 @@ export default function CategoryScreen() {
         {children.length > 0 && (
           <View style={styles.grid}>
             {children.map((c) => {
+              // A folder always opens: what it holds downloads per lesson.
               const locked = c.locked === 1;
-              const p = childProgress.get(c.id);
-              const incomplete =
-                !locked && !!p && p.total > 0 && p.ready < p.total;
-              const loading = incomplete && sync.running;
               return (
                 <PressableScale
                   key={c.id}
-                  disabled={loading}
-                  onPress={() =>
-                    locked
-                      ? openLocked()
-                      : incomplete
-                        ? void retry()
-                        : openCategory(c.id)
-                  }
+                  onPress={() => (locked ? openLocked() : openCategory(c.id))}
                   style={[
                     styles.gridCard,
                     { width: basis },
-                    (locked || incomplete) && styles.locked,
+                    locked && styles.locked,
                   ]}
-                  accessibilityState={{ busy: loading, disabled: loading }}
                 >
-                  {c.icon_path && !incomplete ? (
+                  {c.icon_path ? (
                     <Image source={{ uri: c.icon_path }} style={styles.thumb} />
                   ) : (
                     <View
@@ -127,30 +121,16 @@ export default function CategoryScreen() {
                         { backgroundColor: `${accentFor(c.order_num)}26` },
                       ]}
                     >
-                      {loading ? (
-                        <ActivityIndicator
-                          size="small"
-                          color={accentFor(c.order_num)}
-                        />
-                      ) : (
-                        <Icon
-                          name={incomplete ? "refresh" : "sign"}
-                          size={30}
-                          color={accentFor(c.order_num)}
-                        />
-                      )}
+                      <Icon
+                        name="sign"
+                        size={30}
+                        color={accentFor(c.order_num)}
+                      />
                     </View>
                   )}
                   <Text style={styles.gridTitle} numberOfLines={2}>
                     {c.title}
                   </Text>
-                  {incomplete && p && (
-                    <Text style={styles.gridMeta}>
-                      {loading
-                        ? `جاري التحميل… ${p.ready}/${p.total}`
-                        : `اضغط لإكمال التحميل · ${p.ready}/${p.total}`}
-                    </Text>
-                  )}
                 </PressableScale>
               );
             })}
@@ -166,7 +146,11 @@ export default function CategoryScreen() {
               // SIGNS lesson opens only once every sign is on disk.
               const incomplete =
                 !locked && l.kind === "SIGNS" && readyCount < l.sign_count;
-              const loading = incomplete && sync.running;
+              const kept = wanted.has(l.id);
+              const active = isDownloading("lesson", l.id);
+              // A kept lesson waiting its turn in a running sync loads too.
+              const loading = incomplete && (active || (kept && sync.running));
+              const notDownloaded = incomplete && !kept && !active;
               return (
                 <PressableScale
                   key={l.id}
@@ -175,7 +159,7 @@ export default function CategoryScreen() {
                     locked
                       ? openLocked()
                       : incomplete
-                        ? void retry()
+                        ? void download(l.id)
                         : router.push(
                             // Videos stream from their own screen; signs are
                             // the offline flashcard grid.
@@ -187,53 +171,67 @@ export default function CategoryScreen() {
                   style={[
                     styles.gridCard,
                     { width: basis },
-                    (locked || incomplete) && styles.locked,
+                    (locked || (incomplete && !notDownloaded)) && styles.locked,
                   ]}
                   accessibilityState={{ busy: loading, disabled: loading }}
                   accessibilityLabel={`${l.title} — ${l.sign_count} علامة`}
                 >
-                  {l.image_path && !incomplete ? (
-                    <Image
-                      source={{ uri: l.image_path }}
-                      style={styles.thumb}
-                      contentFit="contain"
-                    />
-                  ) : (
-                    <View style={[styles.thumb, styles.thumbFallback]}>
-                      {loading ? (
-                        <ActivityIndicator size="small" color={colors.lessons} />
-                      ) : (
+                  {/* The cover always shows when there is one — it downloads
+                      by itself, and it is what tells the candidate which
+                      lesson a «تحميل» card is. The loader sits on top. */}
+                  <View>
+                    {l.image_path ? (
+                      <Image
+                        source={{ uri: l.image_path }}
+                        style={styles.thumb}
+                        contentFit="contain"
+                      />
+                    ) : (
+                      <View style={[styles.thumb, styles.thumbFallback]}>
                         <Icon
                           name={
                             locked
                               ? "lock"
-                              : incomplete
-                                ? "refresh"
-                                : l.kind === "VIDEOS"
-                                  ? "video"
-                                  : "sign"
+                              : l.kind === "VIDEOS"
+                                ? "video"
+                                : "sign"
                           }
                           size={30}
                           color={locked ? colors.premium : colors.lessons}
                         />
-                      )}
-                    </View>
-                  )}
+                      </View>
+                    )}
+                    {incomplete && (
+                      <View style={styles.thumbBadge}>
+                        {loading ? (
+                          <ActivityIndicator size="small" color={colors.lessons} />
+                        ) : (
+                          <Icon
+                            name={notDownloaded ? "download" : "refresh"}
+                            size={26}
+                            color={colors.lessons}
+                          />
+                        )}
+                      </View>
+                    )}
+                  </View>
                   <Text style={styles.gridTitle} numberOfLines={2}>
                     {l.title}
                   </Text>
                   <Text style={styles.gridMeta}>
                     {locked
                       ? "يتطلب تفعيل الحساب"
-                      : loading
-                        ? `جاري التحميل… ${readyCount}/${l.sign_count}`
-                        : incomplete
-                          ? retryOffline
-                            ? "لا يوجد اتصال — اضغط لإعادة المحاولة"
-                            : `اضغط لإكمال التحميل · ${readyCount}/${l.sign_count}`
-                          : l.kind === "VIDEOS"
-                            ? `${l.video_count} فيديو`
-                            : `${l.sign_count} علامة`}
+                      : notDownloaded
+                        ? `تحميل · ${l.sign_count} علامة`
+                        : loading
+                          ? `جاري التحميل… ${readyCount}/${l.sign_count}`
+                          : incomplete
+                            ? offline.has(l.id)
+                              ? "لا يوجد اتصال — اضغط لإعادة المحاولة"
+                              : `اضغط لإكمال التحميل · ${readyCount}/${l.sign_count}`
+                            : l.kind === "VIDEOS"
+                              ? `${l.video_count} فيديو`
+                              : `${l.sign_count} علامة`}
                   </Text>
                 </PressableScale>
               );
@@ -284,6 +282,20 @@ const styles = StyleSheet.create({
   },
   thumbFallback: {
     backgroundColor: colors.surfaceAlt,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  // The download state over the cover: a dark disc, so the icon reads on any
+  // picture.
+  thumbBadge: {
+    position: "absolute",
+    alignSelf: "center",
+    top: "50%",
+    marginTop: -26,
+    width: 52,
+    height: 52,
+    borderRadius: radius.pill,
+    backgroundColor: "rgba(20,21,25,0.78)",
     alignItems: "center",
     justifyContent: "center",
   },

@@ -16,7 +16,7 @@ import { ScreenBackground } from "@/components/ScreenBackground";
 import { TabBackButton } from "@/components/TabBackButton";
 
 export default function SettingsScreen() {
-  const { user, forgetDeletedAccount, refreshUser } = useAuth();
+  const { user, logout, forgetDeletedAccount, refreshUser } = useAuth();
   const [seconds, setSeconds] = useQuestionSeconds();
   const [repairing, setRepairing] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -65,6 +65,21 @@ export default function SettingsScreen() {
         },
       ],
     );
+  };
+
+  // Moved here from the home ☰ menu (owner request 2026-12-09). Asks first:
+  // getting back in takes the phone and the password (or Google / Apple).
+  const confirmLogout = () => {
+    Alert.alert("تسجيل الخروج", "هل تريد تسجيل الخروج من حسابك؟", [
+      { text: "لا", style: "cancel" },
+      {
+        text: "نعم",
+        style: "destructive",
+        onPress: () => {
+          void logout();
+        },
+      },
+    ]);
   };
 
   const repair = () => {
@@ -255,6 +270,20 @@ export default function SettingsScreen() {
         )}
 
         {user && (
+          <View style={styles.card}>
+            <Text style={styles.cardLabel}>الحساب</Text>
+            <PressableScale
+              onPress={confirmLogout}
+              style={styles.logoutButton}
+              accessibilityRole="button"
+            >
+              <Icon name="logout" size={18} color={colors.danger} />
+              <Text style={styles.logoutText}>تسجيل الخروج</Text>
+            </PressableScale>
+          </View>
+        )}
+
+        {user && (
           <View style={[styles.card, styles.dangerCard]}>
             <Text style={styles.cardLabel}>الحساب</Text>
             <Text style={styles.cardTitle}>حذف الحساب</Text>
@@ -344,6 +373,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.chipBg,
   },
   secondaryButtonText: { fontFamily: font.bold, fontSize: 15, color: colors.text },
+  // Red text on the quiet fill, like the old home-menu item: it ends the
+  // session, but unlike deleting the account it is not destructive.
+  logoutButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: space.sm,
+    height: 48,
+    borderRadius: radius.pill,
+    backgroundColor: colors.chipBg,
+  },
+  logoutText: { fontFamily: font.bold, fontSize: 15, color: colors.danger },
   methodRow: { flexDirection: "row", alignItems: "center", gap: space.sm },
   methodText: { ...type.label, color: colors.text, flex: 1, textAlign: "right" },
   progressText: { ...type.label, color: colors.textDim, textAlign: "right" },

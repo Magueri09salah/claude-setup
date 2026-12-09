@@ -1,63 +1,43 @@
 import { Image } from "expo-image";
-import { router, useFocusEffect } from "expo-router";
+import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useState } from "react";
-import {
-  ActivityIndicator,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { useOpenLocked } from "@/auth/useOpenLocked";
 import { Icon } from "@/components/Icon";
 import { PressableScale } from "@/components/PressableScale";
 import { TabBackButton } from "@/components/TabBackButton";
-import {
-  listTopCategories,
-  signProgressByCategory,
-  type DownloadState,
-} from "@/db/lessons";
+import { listTopCategories } from "@/db/lessons";
 import { openCategory } from "@/lessons/nav";
 import { accentFor } from "@/theme/lessonAccents";
-import { colors, font, radius, shadow, space, type } from "@/theme/tokens";
+import { colors, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
-import { runSync } from "@/sync/engine";
 import { useSyncStatus } from "@/sync/useSyncStatus";
 
-// الدروس النظرية — level 1 of 3 (owner sketch 2026-08-07): the categories are
-// FULL-WIDTH rows (التشوير الطرقي / المركبة / الوثائق). Level 2 is where the
-// 2-column picture grid starts.
+// الدروس التطبيقية — level 1 of 3 (owner sketch 2026-08-07): the categories
+// are FULL-WIDTH rows (التشوير الطرقي / المركبة / الوثائق). Level 2 is where
+// the 2-column picture grid starts.
+//
+// A row always opens (owner decision 2026-12-09): lessons download one by one
+// from their own card on level 2, so there is nothing here to wait for.
 export default function LessonsHomeScreen() {
   const openLocked = useOpenLocked();
   // This tab stays mounted, so a plain read at render would leave it showing
-  // "لا توجد دروس بعد" for ever while the first download was still
-  // fetching the catalogue (owner decision 2026-09-28: the app opens straight
-  // away and fills in as the files arrive).
+  // "لا توجد دروس بعد" for ever while the first sync was still fetching the
+  // catalogue.
   const sync = useSyncStatus();
   const [categories, setCategories] = useState(listTopCategories);
-  const [progress, setProgress] = useState<Map<number, DownloadState>>(
-    signProgressByCategory,
-  );
-  const [retryOffline, setRetryOffline] = useState(false);
 
   const readContent = useCallback(() => {
     setCategories(listTopCategories());
-    setProgress(signProgressByCategory());
   }, []);
 
   useFocusEffect(readContent);
 
+  // Every tick, not just start/end: the folder list lands early in a first
+  // sync that may then spend minutes on the car series' files.
   useEffect(() => {
     readContent();
-    if (sync.running) setRetryOffline(false);
   }, [sync, readContent]);
-
-  // Resumes from the row: the engine skips every file already on disk.
-  const retry = async () => {
-    setRetryOffline(false);
-    const result = await runSync();
-    setRetryOffline(result === "offline");
-  };
 
   return (
     <ScreenBackground style={styles.screen}>
@@ -78,32 +58,14 @@ export default function LessonsHomeScreen() {
           categories.map((c) => {
             const locked = c.locked === 1;
             const accent = accentFor(c.order_num);
-            // Same rule as a series card: the door stays shut until everything
-            // behind it is on the phone.
-            const p = progress.get(c.id);
-            const incomplete =
-              !locked && !!p && p.total > 0 && p.ready < p.total;
-            const loading = incomplete && sync.running;
             return (
               <PressableScale
                 key={c.id}
-                disabled={loading}
-                onPress={() =>
-                  locked
-                    ? openLocked()
-                    : incomplete
-                      ? void retry()
-                      : openCategory(c.id)
-                }
-                style={[styles.row, (locked || incomplete) && styles.lockedRow]}
-                accessibilityState={{ busy: loading, disabled: loading }}
+                onPress={() => (locked ? openLocked() : openCategory(c.id))}
+                style={[styles.row, locked && styles.lockedRow]}
               >
                 <View style={[styles.chip, { backgroundColor: `${accent}26` }]}>
-                  {loading ? (
-                    <ActivityIndicator size="small" color={accent} />
-                  ) : incomplete ? (
-                    <Icon name="refresh" size={26} color={accent} />
-                  ) : c.icon_path ? (
+                  {c.icon_path ? (
                     <Image source={{ uri: c.icon_path }} style={styles.chipImage} />
                   ) : (
                     <Icon name="sign" size={26} color={accent} />
@@ -117,26 +79,6 @@ export default function LessonsHomeScreen() {
                 )}
                 <View style={styles.rowTexts}>
                   <Text style={styles.rowTitle}>{c.title}</Text>
-                  {incomplete && p && (
-                    <Text style={styles.rowMeta}>
-                      {loading
-                        ? `جاري التحميل… ${p.ready}/${p.total}`
-                        : retryOffline
-                          ? "لا يوجد اتصال — اضغط لإعادة المحاولة"
-                          : `اضغط لإكمال التحميل · ${p.ready}/${p.total}`}
-                    </Text>
-                  )}
-                  {incomplete && p && (
-                    <View style={styles.track}>
-                      {/* scaleX, not width: no layout pass per file */}
-                      <View
-                        style={[
-                          styles.fill,
-                          { transform: [{ scaleX: p.ready / p.total }] },
-                        ]}
-                      />
-                    </View>
-                  )}
                 </View>
               </PressableScale>
             );
@@ -176,21 +118,6 @@ const styles = StyleSheet.create({
   chipImage: { width: 56, height: 56 },
   rowTexts: { flex: 1, gap: 2 },
   rowTitle: { ...type.title, color: colors.text, textAlign: "right" },
-  rowMeta: { ...type.label, color: colors.textDim, textAlign: "right" },
-  track: {
-    height: 4,
-    borderRadius: radius.pill,
-    backgroundColor: colors.chipBg,
-    overflow: "hidden",
-    marginTop: space.xs,
-  },
-  fill: {
-    width: "100%",
-    height: "100%",
-    borderRadius: radius.pill,
-    backgroundColor: colors.lessons,
-    transformOrigin: "left",
-  },
   lockChip: {
     flexDirection: "row",
     alignItems: "center",
