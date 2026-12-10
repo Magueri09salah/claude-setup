@@ -427,6 +427,11 @@ model AppSettings {
   // Only apps from 1.0.2 on carry the check.
   minAppVersionAndroid String?
   minAppVersionIos     String?
+  // «شاهد طريقة التسجيل» (owner request 2026-12-10): a link (usually a video)
+  // opened by a button above the Google one on the login and register
+  // screens. null = the button is hidden. http(s) only, checked by the panel
+  // route, because the app hands it straight to Linking.openURL.
+  registerGuideUrl String?
   updatedAt       DateTime @updatedAt
 }
 

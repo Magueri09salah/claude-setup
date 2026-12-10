@@ -13,6 +13,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { BrandLogo } from "@/components/BrandLogo";
 import { AppTextInput } from "@/components/AppTextInput";
 import { PrimaryButton } from "@/components/PrimaryButton";
+import { RegisterGuideButton } from "@/components/RegisterGuideButton";
 import { SocialSignInButtons } from "@/components/SocialSignInButtons";
 import { colors, font, radius, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
@@ -97,6 +98,7 @@ export default function LoginScreen() {
 
           {error && <Text style={styles.error}>{error}</Text>}
 
+          <RegisterGuideButton />
           <SocialSignInButtons hide={linking?.provider ?? null} onError={setError} />
 
           <AppTextInput

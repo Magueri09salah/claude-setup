@@ -30,6 +30,12 @@ export interface SupportInfo {
    * arriving where they always did. Apps before 1.0.1 never read this field.
    */
   coursesWhatsappNumber: string | null;
+  /**
+   * «شاهد طريقة التسجيل» (owner request 2026-12-10): opened from the login
+   * and register screens, which is why it rides on this route — it answers
+   * without an account. null = the app hides the button.
+   */
+  registerGuideUrl: string | null;
 }
 
 const DEFAULT_MESSAGE = "السلام عليكم، أريد فتح المحتوى الكامل في تطبيق طريق.";
@@ -54,5 +60,6 @@ export function toSupportInfo(settings: AppSettings): SupportInfo {
     shopWhatsappNumber: toWaMeNumber(settings.shopWhatsappNumber),
     coursesWhatsappNumber:
       toWaMeNumber(settings.coursesWhatsappNumber) ?? whatsappNumber,
+    registerGuideUrl: settings.registerGuideUrl,
   };
 }

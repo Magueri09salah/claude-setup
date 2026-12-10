@@ -20,6 +20,7 @@ import {
   IconChecklist,
   IconDeviceMobile,
   IconPhoto,
+  IconPlayerPlay,
   IconStar,
   IconUsers,
   type IconProps,
@@ -294,6 +295,116 @@ function AppVersionCard() {
   );
 }
 
+// Same rule as the API (settings-admin.router): http(s) only, a real host.
+function isWebUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "https:" || url.protocol === "http:") &&
+      url.hostname.includes(".")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * «شاهد طريقة التسجيل»: the link the app's login and register screens open
+ * from a button above Google sign-in. Empty = the button is hidden. Phones
+ * read it each time those screens open, so a change needs no «نشر».
+ */
+function RegisterGuideCard() {
+  const [url, setUrl] = useState("");
+  const [saved, setSaved] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    api<{ settings: { registerGuideUrl: string | null } }>("/admin/app-settings")
+      .then((r) => {
+        setSaved(r.settings.registerGuideUrl);
+        setUrl(r.settings.registerGuideUrl ?? "");
+        setLoaded(true);
+      })
+      .catch(notifyError);
+  }, []);
+
+  const trimmed = url.trim();
+  const bad = trimmed !== "" && !isWebUrl(trimmed);
+  const changed = loaded && trimmed !== (saved ?? "");
+
+  const save = async () => {
+    setBusy(true);
+    try {
+      const r = await api<{ settings: { registerGuideUrl: string | null } }>(
+        "/admin/app-settings",
+        { method: "PUT", json: { registerGuideUrl: trimmed } },
+      );
+      setSaved(r.settings.registerGuideUrl);
+      setUrl(r.settings.registerGuideUrl ?? "");
+      notifySuccess(
+        "تم الحفظ",
+        r.settings.registerGuideUrl
+          ? "يظهر الزر في صفحتي الدخول وإنشاء الحساب"
+          : "أُخفي الزر من التطبيق",
+      );
+    } catch (e) {
+      notifyError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Card padding="lg">
+      <Group gap="xs" mb={4}>
+        <IconPlayerPlay size={18} stroke={1.75} />
+        <Text fw={700}>رابط «شاهد طريقة التسجيل»</Text>
+      </Group>
+      <Text size="xs" c="dimmed" mb="xs">
+        في صفحتي الدخول وإنشاء الحساب، فوق زر Google، يظهر زر «شاهد طريقة
+        التسجيل» يفتح هذا الرابط (فيديو يوتيوب، تيك توك، فيسبوك…). فارغ = الزر
+        مخفي. يعمل ابتداءً من الإصدار 1.0.2.
+      </Text>
+      <Text size="xs" c="orange" mb="md">
+        على iPhone تراجع Apple ما يعرضه الرابط: يشرح إنشاء الحساب فقط — بدون
+        ثمن، بدون دفع، وبدون طلب التواصل عبر واتساب لفتح المحتوى، وإلا قد يُرفض
+        التطبيق.
+      </Text>
+
+      <Group align="flex-end" wrap="wrap" gap="md">
+        <TextInput
+          label="الرابط"
+          placeholder="https://www.youtube.com/watch?v=…"
+          value={url}
+          onChange={(e) => setUrl(e.currentTarget.value)}
+          error={bad ? "رابط غير صالح — يجب أن يبدأ بـ https://" : undefined}
+          dir="ltr"
+          style={{ flex: 1, minWidth: 280 }}
+        />
+        <Button
+          loading={busy}
+          disabled={!changed || bad}
+          onClick={() => void save()}
+        >
+          حفظ
+        </Button>
+        {saved && (
+          <Button
+            variant="default"
+            component="a"
+            href={saved}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            تجربة الرابط
+          </Button>
+        )}
+      </Group>
+    </Card>
+  );
+}
+
 export function DashboardPage() {
   const [stats, setStats] = useState<DashboardStats | null>(null);
 
@@ -312,6 +423,7 @@ export function DashboardPage() {
 
       <LogoCard />
       <AppVersionCard />
+      <RegisterGuideCard />
 
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="md">
         <Stat

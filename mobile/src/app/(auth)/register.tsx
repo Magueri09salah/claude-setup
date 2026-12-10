@@ -12,6 +12,7 @@ import { useAuth } from "@/auth/AuthContext";
 import { AppTextInput } from "@/components/AppTextInput";
 import { AuthBackBar } from "@/components/AuthBackBar";
 import { PrimaryButton } from "@/components/PrimaryButton";
+import { RegisterGuideButton } from "@/components/RegisterGuideButton";
 import { SocialSignInButtons } from "@/components/SocialSignInButtons";
 import { colors, font, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
@@ -113,6 +114,7 @@ export default function RegisterScreen() {
 
           {/* Three ways to create an account (owner decision 2026-12-09):
               Google or Apple + the phone on the next screen, or this form. */}
+          <RegisterGuideButton />
           <SocialSignInButtons onError={setError} />
           <Text style={styles.hint}>
             بهذه الاستمارة: تسجيل الدخول لاحقاً يكون برقم الهاتف وكلمة المرور

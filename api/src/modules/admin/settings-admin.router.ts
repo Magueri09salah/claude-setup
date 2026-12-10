@@ -35,7 +35,33 @@ const moroccanMobile = z
   })
   .nullable();
 
+function isWebUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return (
+      (url.protocol === "https:" || url.protocol === "http:") &&
+      url.hostname.includes(".")
+    );
+  } catch {
+    return false;
+  }
+}
+
+// «شاهد طريقة التسجيل». Empty string clears it (the app hides the button).
+// http(s) only: the app passes it to Linking.openURL, which would just as
+// happily open any other scheme an installed app has registered.
+const guideUrl = z
+  .string()
+  .trim()
+  .max(500)
+  .refine((v) => v === "" || isWebUrl(v), {
+    message: "رابط غير صالح — يجب أن يبدأ بـ https://",
+  })
+  .transform((v) => (v === "" ? null : v))
+  .nullable();
+
 const settingsSchema = z.strictObject({
+  registerGuideUrl: guideUrl.optional(),
   whatsappNumber: moroccanMobile.optional(),
   // Cleared (empty string) disables the shop's order button in the app.
   shopWhatsappNumber: moroccanMobile.optional(),
