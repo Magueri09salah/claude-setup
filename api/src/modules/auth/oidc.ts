@@ -1,8 +1,8 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
 import jwt from "jsonwebtoken";
 import { env } from "../../env";
 import { ApiError } from "../../middleware/errors";
+import { parseApplePrivateKey } from "./apple-key";
 
 /**
  * Sign in with Google / Apple (owner decision 2026-12-09) — checking the token
@@ -192,14 +192,14 @@ export async function verifyAppleIdentityToken(
  * throws: a sign-in must not fail because Apple's token endpoint hiccupped.
  */
 
-let cachedKey: string | null = null;
+let cachedKey: crypto.KeyObject | null = null;
 
 export function appleKeyConfigured(): boolean {
-  return Boolean(env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY_PATH);
+  return Boolean(env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY);
 }
 
 function appleClientSecret(): string {
-  cachedKey ??= fs.readFileSync(env.APPLE_PRIVATE_KEY_PATH!, "utf8");
+  cachedKey ??= parseApplePrivateKey(env.APPLE_PRIVATE_KEY!);
   return jwt.sign({}, cachedKey, {
     algorithm: "ES256",
     keyid: env.APPLE_KEY_ID!,

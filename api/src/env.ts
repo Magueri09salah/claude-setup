@@ -1,5 +1,6 @@
 import "dotenv/config";
 import { z } from "zod";
+import { parseApplePrivateKey } from "./modules/auth/apple-key";
 
 // Empty strings in .env count as "not set" (e.g. blank R2 vars).
 const optionalVar = z.preprocess(
@@ -97,11 +98,13 @@ const envSchema = z
    * Sign in with Apple KEY (Apple Developer → Keys). Not needed to sign in —
    * Apple's identity token is checked against Apple's public keys — but needed
    * to REVOKE the link when an account is deleted, which App Review requires.
-   * All three or none. The .p8 file lives OUTSIDE the repo; this is its path.
+   * All three or none. APPLE_PRIVATE_KEY is the TEXT of the .p8 file (the
+   * lines between BEGIN and END are enough), kept in .env like every other
+   * secret — never in the repo, never in the app.
    */
   APPLE_TEAM_ID: optionalVar,
   APPLE_KEY_ID: optionalVar,
-  APPLE_PRIVATE_KEY_PATH: optionalVar,
+  APPLE_PRIVATE_KEY: optionalVar,
   })
   .superRefine((v, ctx) => {
     // ── Media storage ───────────────────────────────────────────────────────
@@ -145,7 +148,7 @@ const envSchema = z
     const apple = {
       APPLE_TEAM_ID: v.APPLE_TEAM_ID,
       APPLE_KEY_ID: v.APPLE_KEY_ID,
-      APPLE_PRIVATE_KEY_PATH: v.APPLE_PRIVATE_KEY_PATH,
+      APPLE_PRIVATE_KEY: v.APPLE_PRIVATE_KEY,
     };
     const appleMissing = Object.entries(apple)
       .filter(([, value]) => !value)
@@ -156,6 +159,21 @@ const envSchema = z
         path: [appleMissing[0]!],
         message: `Sign in with Apple key is partly configured — missing: ${appleMissing.join(", ")}. Set all three, or none.`,
       });
+    }
+    // A key with one character lost in the paste would boot fine and fail
+    // only when someone deletes their account. Check it now. The message
+    // never echoes the value: it is a secret.
+    if (v.APPLE_PRIVATE_KEY) {
+      try {
+        parseApplePrivateKey(v.APPLE_PRIVATE_KEY);
+      } catch {
+        ctx.addIssue({
+          code: "custom",
+          path: ["APPLE_PRIVATE_KEY"],
+          message:
+            "APPLE_PRIVATE_KEY is not a valid Sign in with Apple key — paste the text between the BEGIN and END lines of the .p8 file, on one line.",
+        });
+      }
     }
 
     // Localhost in a production signed URL is a dead link on every phone.
