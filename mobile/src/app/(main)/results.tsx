@@ -15,6 +15,7 @@ import Animated, { Easing, FadeIn, FadeInDown } from "react-native-reanimated";
 import { PressableScale } from "@/components/PressableScale";
 import { getSeries } from "@/db";
 import { countPassedAttempts, getAttempt } from "@/db/attempts";
+import { licence } from "@/licence";
 import { MOCK_SERIES_ID } from "@/quiz/useQuizEngine";
 import { colors, font, radius, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
@@ -55,9 +56,34 @@ export default function ResultsScreen() {
     attempt.seriesId > 0 &&
     countPassedAttempts(attempt.seriesId) === 1;
 
+  const isMock = attempt.seriesId === MOCK_SERIES_ID;
+  const series = isMock ? null : getSeries(attempt.seriesId);
+
+  // Which series this was (owner request 2026-12-10), under the score and in
+  // the share text. A/C/D carry their vehicle, or "السلسلة 5" would read as a
+  // car series. A series deleted since (after a publish) has no row: no name,
+  // exactly as before.
+  const title = series?.title.trim() || null;
+  const vehicle =
+    series && series.category !== "B" ? licence(series.category).label : null;
+  const seriesName = isMock
+    ? "امتحان تجريبي"
+    : title
+      ? vehicle
+        ? `${title} · ${vehicle}`
+        : title
+      : null;
+  const sharedPlace = isMock
+    ? " في الامتحان التجريبي"
+    : title
+      ? ` في ${title}${vehicle ? ` (${vehicle})` : ""}`
+      : "";
+
   const share = () => {
     void Share.share({
-      message: `حصلت على ${attempt.score}/${attempt.total} في تطبيق Code Boujida لتعليم السياقة 🚦`,
+      message: sharedPlace
+        ? `حصلت على ${attempt.score}/${attempt.total}${sharedPlace} على تطبيق Code Boujida لتعليم السياقة 🚦`
+        : `حصلت على ${attempt.score}/${attempt.total} في تطبيق Code Boujida لتعليم السياقة 🚦`,
     });
   };
 
@@ -67,8 +93,6 @@ export default function ResultsScreen() {
   // The two ways out (owner request 2026-11-02): this series again, or the
   // list it came from. A mock exam has no series to repeat, so it draws a
   // fresh set of 40 instead.
-  const isMock = attempt.seriesId === MOCK_SERIES_ID;
-  const series = isMock ? null : getSeries(attempt.seriesId);
 
   // The quiz replaced itself with this screen, so the series list is right
   // underneath and going back keeps its licence tab. The fallback rebuilds it
@@ -130,12 +154,19 @@ export default function ResultsScreen() {
           >
             <Icon name="back" size={26} color={colors.text} />
           </Pressable>
-          <Text style={[styles.heading, styles.headingFlex]}>
-            النتيجة{" "}
-            <Text style={{ color: attempt.passed ? colors.success : colors.danger }}>
-              {attempt.score}/{attempt.total}
+          <View style={styles.headingFlex}>
+            <Text style={styles.heading}>
+              النتيجة{" "}
+              <Text style={{ color: attempt.passed ? colors.success : colors.danger }}>
+                {attempt.score}/{attempt.total}
+              </Text>
             </Text>
-          </Text>
+            {seriesName && (
+              <Text style={styles.seriesName} numberOfLines={2}>
+                {seriesName}
+              </Text>
+            )}
+          </View>
           <View style={styles.headerSide} />
         </View>
 
@@ -272,6 +303,13 @@ const styles = StyleSheet.create({
   },
   headerRow: { flexDirection: "row", alignItems: "center" },
   headingFlex: { flex: 1 },
+  seriesName: {
+    ...type.label,
+    fontSize: 15,
+    color: colors.textDim,
+    textAlign: "center",
+    marginTop: space.xs,
+  },
   headerSide: { width: 26 },
   lane: {
     flexDirection: "row",
