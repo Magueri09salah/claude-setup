@@ -24,7 +24,9 @@ import { colors, font, radius, space, type } from "@/theme/tokens";
  * the screen says what it is for, and never asks for the name or email Apple
  * already gave.
  *
- * Number already has an account → back to the login page in LINK MODE.
+ * Number already has an account: tied to THIS phone → the server links it
+ * and signs in at once (2026-12-12); otherwise → back to the login page in
+ * LINK MODE (password once).
  */
 export default function CompleteSignupScreen() {
   const { user, pending, completeSocialSignup, cancelPending } = useAuth();
@@ -54,8 +56,10 @@ export default function CompleteSignupScreen() {
     }
     setLoading(true);
     try {
-      const account = await completeSocialSignup(phone.trim());
-      announceOpenAccount(account);
+      const { user: account, linked } = await completeSocialSignup(phone.trim());
+      // An existing account linked on this phone already got «تم الربط»;
+      // "your account is open" is for a NEW account the allowlist opened.
+      if (!linked) announceOpenAccount(account);
     } catch (e) {
       if (e instanceof ApiError && e.code === PHONE_TAKEN) {
         // AuthContext switched the pending sign-in to LINK MODE; the login

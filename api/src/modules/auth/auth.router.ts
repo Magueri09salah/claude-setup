@@ -69,8 +69,10 @@ authRouter.post("/apple", async (req, res) => {
   res.json(await socialService.signInWithApple(input, readDeviceId(req)));
 });
 
-// The phone step after a first Google/Apple sign-in. 409 PHONE_TAKEN = that
-// number already has an account: sign in to it once to link (see /login).
+// The phone step after a first Google/Apple sign-in. A number that already
+// has an account is linked at once when asked from the phone it is tied to
+// (answer carries link: "linked"); anywhere else 409 PHONE_TAKEN = sign in to
+// it once to link (see /login).
 authRouter.post("/social/complete", async (req, res) => {
   const input = socialCompleteSchema.parse(req.body);
   const result = await socialService.completeSocialSignup(input, readDeviceId(req));

@@ -31,7 +31,11 @@ import { normalizeUsername } from "./username";
  *    `signupToken` (the verified identity, signed by us) and must send it back
  *    with a PHONE NUMBER (completeSocialSignup). The phone is mandatory: it is
  *    how the school's المجموعة المجانية opens an account.
- * 4. That phone already has an account → 409 PHONE_TAKEN, nothing changes.
+ * 4. That phone already has an account, and this request comes from the
+ *    phone that account is TIED TO (first phone wins) → the provider is
+ *    linked to it automatically and the person is signed in
+ *    (linkOnBoundPhone, owner decision 2026-12-12).
+ * 5. Anywhere else → 409 PHONE_TAKEN, nothing changes.
  *    The app sends the person to the login screen, keeping the signupToken as
  *    a `linkToken`; signing in to that account with something it ALREADY has
  *    (its password, or a Google/Apple already linked) links the new provider
@@ -229,8 +233,15 @@ export async function completeSocialSignup(
 
   // Normalized by the zod schema already.
   const phone = input.phone;
-  if (await prisma.user.findUnique({ where: { phone }, select: { id: true } })) {
-    throw phoneTaken();
+  const holder = await prisma.user.findUnique({ where: { phone } });
+  if (holder) {
+    const linked = await linkOnBoundPhone(holder, pending, deviceId);
+    if (!linked) throw phoneTaken();
+    return {
+      status: "signed_in" as const,
+      ...(await signInVerified(linked, deviceId)),
+      link: "linked" as const,
+    };
   }
 
   const base = usernameBase(pending);
@@ -286,6 +297,55 @@ function phoneTaken(): ApiError {
 }
 
 /* ---------------- Linking ---------------- */
+
+/**
+ * The phone step typed a number that already has an account (owner decision
+ * 2026-12-12): link the Google/Apple identity to it AUTOMATICALLY — but only
+ * when this request comes from the phone that account is tied to. First
+ * phone wins makes that phone the proof of ownership: its id is not
+ * something a stranger can know, while the NUMBER is. Linking on the number
+ * alone would let anyone attach their Gmail to any student's account, and
+ * take over one not tied to a phone yet (the App Review demo accounts).
+ *
+ * null = not linked; the caller answers PHONE_TAKEN and the app falls back to
+ * signing in once with the password (linkPendingIdentity). That covers:
+ * another phone (refused by first phone wins anyway), an app with no device
+ * id, an account tied to no phone, staff, and an account that already has a
+ * DIFFERENT Google/Apple.
+ */
+async function linkOnBoundPhone(
+  holder: User,
+  pending: PendingIdentity,
+  deviceId: string | null,
+): Promise<User | null> {
+  if (holder.role !== "USER" || deviceId === null || holder.boundDeviceId === null) {
+    return null;
+  }
+  const hash = deviceHash(deviceId);
+  if (holder.boundDeviceId !== hash) return null;
+  const current = pending.provider === "google" ? holder.googleSub : holder.appleSub;
+  if (current !== null) return null;
+
+  try {
+    // Every condition repeated in the WHERE clause, so the database decides:
+    // a link or an unbinding racing this one makes it match no row.
+    const updated = await prisma.user.updateMany({
+      where:
+        pending.provider === "google"
+          ? { id: holder.id, role: "USER", boundDeviceId: hash, googleSub: null }
+          : { id: holder.id, role: "USER", boundDeviceId: hash, appleSub: null },
+      data: identityData(pending),
+    });
+    if (updated.count !== 1) return null;
+  } catch (e) {
+    // That Google/Apple belongs to another account (a parallel sign-up).
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") {
+      return null;
+    }
+    throw e;
+  }
+  return prisma.user.findUnique({ where: { id: holder.id } });
+}
 
 /**
  * Called after the caller PROVED they own `userId` (password, or a provider

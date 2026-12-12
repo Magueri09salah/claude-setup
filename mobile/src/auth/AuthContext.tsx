@@ -75,8 +75,12 @@ interface AuthValue {
   signInWithGoogle: () => Promise<SocialOutcome>;
   signInWithApple: () => Promise<SocialOutcome>;
   pending: PendingSocial | null;
-  /** The phone step. Throws ApiError code PHONE_TAKEN / SIGNUP_EXPIRED. */
-  completeSocialSignup: (phone: string) => Promise<SessionUser>;
+  /**
+   * The phone step. `linked` = the number already had an account, tied to
+   * THIS phone, and the provider was linked to it (the «تم الربط» alert is
+   * already up). Throws ApiError code PHONE_TAKEN / SIGNUP_EXPIRED.
+   */
+  completeSocialSignup: (phone: string) => Promise<{ user: SessionUser; linked: boolean }>;
   cancelPending: () => void;
   /** «إضافة كلمة مرور» for a Google/Apple account that has none. */
   addPassword: (password: string, cinLast3: string) => Promise<SessionUser>;
@@ -261,7 +265,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           json: { signupToken: current.signupToken, phone },
         });
         if (res.status !== "signed_in") throw new ApiError(500, "Unexpected answer");
-        return await signedIn(res);
+        // signedIn shows «تم الربط» itself when the server linked an existing
+        // account (same phone, 2026-12-12).
+        const signedInUser = await signedIn(res);
+        return { user: signedInUser, linked: res.link === "linked" };
       } catch (e) {
         if (e instanceof ApiError && e.code === PHONE_TAKEN) {
           // Keep the Google/Apple identity, now waiting to be linked.
