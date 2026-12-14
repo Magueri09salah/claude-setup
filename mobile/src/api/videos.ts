@@ -1,8 +1,10 @@
 import { api } from "./client";
 import type { ApiLessonVideo, ApiPracticalVideo } from "./types";
 
-// Videos are streamed, not synced: the urls are signed and short-lived, so the
-// list is fetched fresh each time the lesson opens rather than cached.
+// The urls are signed and short-lived, so a list is asked for fresh each time
+// it opens and again when «تحميل» is pressed. Screens go through
+// videos/offline.ts, which also keeps each list for when there is no
+// connection.
 export function getLessonVideos(lessonId: number) {
   return api<{ videos: ApiLessonVideo[] }>(`/content/lessons/${lessonId}/videos`);
 }

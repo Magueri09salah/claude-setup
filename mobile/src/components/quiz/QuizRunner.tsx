@@ -35,6 +35,7 @@ import {
   type QuizSource,
 } from "@/quiz/useQuizEngine";
 import { useScreenCaptureGuard } from "@/security/screenCapture";
+import { holdAutoSync } from "@/sync/engine";
 import { useResponsive } from "@/theme/useResponsive";
 import { colors, font, radius, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "../ScreenBackground";
@@ -44,6 +45,10 @@ export function QuizRunner({ source }: { source: QuizSource }) {
   // Both quiz surfaces land here — a series and the random mock exam — so one
   // guard covers every screen that puts a question picture on display.
   useScreenCaptureGuard("quiz");
+
+  // The once-a-minute content check waits while a quiz is open, so the series
+  // being answered never changes under the candidate; it runs right after.
+  useEffect(() => holdAutoSync(), []);
 
   const quiz = useQuizEngine(source);
   const { phase, question, index, total, attemptId, paused, audioFinished } =

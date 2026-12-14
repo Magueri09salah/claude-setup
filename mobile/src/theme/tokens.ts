@@ -29,6 +29,9 @@ export const colors = {
   // road-sign wallpaper lightens the ground, and a 7% white line vanishes
   // into it (owner report 2026-09-15).
   divider: "rgba(0,0,0,0.75)",
+  // Dark chip laid over a picture (▶ / «مقفل» / «تحميل» on a video card):
+  // the asphalt at 60%, so white text reads on any poster.
+  scrim: "rgba(20,21,25,0.6)",
 } as const;
 
 export const radius = { sm: 10, md: 14, lg: 18, xl: 24, pill: 999 } as const;

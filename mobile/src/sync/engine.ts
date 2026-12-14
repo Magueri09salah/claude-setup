@@ -1,7 +1,7 @@
 import { Directory, File, Paths } from "expo-file-system";
 import * as LegacyFileSystem from "expo-file-system/legacy";
 import { AppState, Platform } from "react-native";
-import { api, apiFetch } from "../api/client";
+import { api, apiFetch, hasSession } from "../api/client";
 import type { ApiQuestion, ApiSign, Manifest } from "../api/types";
 import { API_URL } from "../config";
 import {
@@ -17,6 +17,12 @@ import {
   WANTED_SERIES,
   type DownloadKind,
 } from "../db/downloads";
+import {
+  lockVideosForAnotherAccount,
+  pauseVideoDownloads,
+  pruneVideos,
+  resumeWantedVideos,
+} from "../videos/offline";
 
 // Sync engine (see architecture skill):
 // manifest w/ If-None-Match → 304 = catalogue unchanged. Else upsert rows,
@@ -25,6 +31,13 @@ import {
 // decision 2026-12-09), signed URLs in batches of 20, per-question
 // `downloaded` flag (RESUMABLE), flip content_version ONLY when every kept
 // file is on disk. Silent-fail offline.
+//
+// ONLY EVER FOR A SIGNED-IN ACCOUNT (guest mode removed from the app in
+// 1.0.2, owner decision 2026-12-14). The server still answers a request with
+// no token — as a guest, for the 1.0.1 apps already installed — so a run that
+// carried on after a sign-out would be handed the free manifest and lock, then
+// DELETE, the account's paid content. Every run therefore stops the moment
+// the session is gone (`staleSince`).
 
 export interface SyncProgress {
   phase: "checking" | "data" | "media";
@@ -32,13 +45,23 @@ export interface SyncProgress {
   total: number;
 }
 
-export type SyncResult = "up-to-date" | "synced" | "partial" | "offline";
+/**
+ * "superseded" = the account changed (or the repair button wiped the tables)
+ * while this run was going, so it stopped without writing anything and a fresh
+ * run for the new state is already queued. Not a failure: no retry is armed.
+ */
+export type SyncResult = "up-to-date" | "synced" | "partial" | "offline" | "superseded";
 
 const MEDIA_BATCH = 20;
-// Was one hour. The home refresh button is gone (owner request 2026-12-02), so
-// coming back to the app is now the ordinary way new content arrives — and a
-// check that finds nothing new is a 304 costing the server three tiny queries.
-const FOREGROUND_THROTTLE_MS = 5 * 60 * 1000;
+// The automatic check (owner request 2026-12-13): once a minute while the app
+// is open on screen, and on coming back to it after a minute or more — so new
+// series, and access the owner just opened or renewed, arrive without the
+// student closing anything. A check that finds nothing new is a 304 costing
+// the server three tiny queries. (Was: only on coming back, every 5 minutes.)
+const AUTO_SYNC_MS = 60 * 1000;
+// How often the timer looks at the clock. The check itself still runs at most
+// once a minute; this only bounds how late it can be (one minute + 10 s).
+const AUTO_TICK_MS = 10 * 1000;
 
 // A sync that ended short (no connection, a file that failed) tries again by
 // itself, sooner at first and then less often, so a phone that stays offline
@@ -79,13 +102,42 @@ let running = false;
 let rerunQueued = false;
 
 /**
- * Sync because the ACCOUNT changed (sign-in, sign-out, session ended) — guest
- * mode, 2026-11-12. Unlike runSync it never drops the request: a guest's first
- * download is usually still running when they register, and it holds the
- * guest manifest, so without the re-run a candidate the allowlist just opened
- * would sit on locked series until the next hourly foreground sync.
+ * Which account — and which local tables — a run belongs to. Moved whenever
+ * that changes under a running sync: sign-in, sign-out, a session the server
+ * ended, the repair button. A run remembers the value it started with and,
+ * once it no longer matches, stops before writing anything: rows, files' list,
+ * and above all the manifest tag.
+ *
+ * BUG IT FIXES (2026-12-13): a download still running at logout finished
+ * afterwards and saved its "full access" tag back, undoing the lock the logout
+ * had put on paid content (the 1.0.1 behaviour; since 2026-12-14 a sign-out
+ * locks nothing, but another account's sign-in does — claimLocalContent).
+ * The same account signing in again — e.g. right after linking Google — sent
+ * that tag, the server answered 304 "nothing changed", and its paid series
+ * stayed LOCKED on the phone for good (until a «نشر» or the repair button).
+ */
+let syncEpoch = 0;
+
+/**
+ * True once the run (or download) that started at `epoch` must stop writing:
+ * the account changed or the tables were wiped (syncEpoch moved), or nobody
+ * is signed in any more. The session is read at every step on purpose — it is
+ * cleared the instant a sign-out starts, so an answer that arrives after that
+ * (possibly asked for with no token, i.e. the guest manifest) is never kept.
+ */
+function staleSince(epoch: number): () => boolean {
+  return () => epoch !== syncEpoch || !hasSession();
+}
+
+/**
+ * Sync because the ACCOUNT changed — a sign-in. Unlike runSync it never drops
+ * the request: a run already going belongs to whoever was there before (it
+ * stops at its next step, see syncEpoch), so one more run is owed afterwards,
+ * or a candidate the allowlist just opened would sit on locked series until
+ * the next automatic check.
  */
 export function requestSync(): void {
+  syncEpoch += 1;
   if (running) {
     rerunQueued = true;
     return;
@@ -94,35 +146,85 @@ export function requestSync(): void {
 }
 
 /**
- * Lock paid content on THIS phone at once, without waiting for the server —
- * called when the account signs out or its session ends. The app now carries on
- * as a guest instead of closing on the login screen, so without this a phone
- * that is offline at that moment would keep the previous account's downloaded
- * paid series open until its next successful sync.
+ * The account left the phone: signed out, its session ended, or it was
+ * deleted. NOTHING is locked or deleted (owner decision 2026-12-14): signed
+ * out, the app shows only the sign-in screens, so the content is out of
+ * anyone's reach — and the same account signing back in finds everything
+ * exactly as it left it, with no download (claimLocalContent).
  *
- * Mirrors what the guest manifest would do (server content.router): premium
- * series and premium lesson categories lock, their lessons lock, and their
- * downloaded rows go. The next sync then confirms it from the server.
+ * What was running for it stops: the sync at its next step, its automatic
+ * retry, and the video downloads, which PAUSE (Android keeps the bytes and
+ * carries on from there at the next sign-in).
  */
-export function lockPremiumContent(): void {
+export function stopForSignOut(): void {
+  syncEpoch += 1;
+  rerunQueued = false;
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = null;
+  retryDelay = RETRY_FIRST_MS;
+  try {
+    pauseVideoDownloads();
+  } catch (e) {
+    console.error("[videos] pause failed:", e);
+  }
+}
+
+/**
+ * Called at every sign-in, and at launch for the account found signed in.
+ * The phone's content belongs to the account that last used it (meta
+ * `content_account`):
+ *
+ * - the SAME account: nothing to do — sign-out kept everything;
+ * - ANOTHER account: the previous one's paid items are locked at once, rows
+ *   and files kept, until this account's first check (a second or two after
+ *   signing in) decides: open again if it has access, removed — rows AND
+ *   files — if it has not (syncOnce step 2, as when access ends).
+ *
+ * `atLaunch` with nothing recorded = an update from a version that did not
+ * record it: what is on the phone was synced for this very session.
+ */
+export function claimLocalContent(
+  userId: string,
+  opts: { atLaunch: boolean },
+): void {
+  const owner = getMeta("content_account");
+  if (owner === userId) return;
+  if (owner === null && opts.atLaunch) {
+    setMeta("content_account", userId);
+    return;
+  }
+  lockForAnotherAccount();
+  setMeta("content_account", userId);
+}
+
+/**
+ * Mirrors what the server's manifest does for an account without access
+ * (content.router): premium series and premium lesson folders lock, and so do
+ * the lessons inside them. Unlike that manifest it deletes nothing — the next
+ * check does, if this account may not have them (see claimLocalContent).
+ * Every reader skips a locked item's rows (loadSeriesQuestions, listSigns,
+ * loadMockQuestions, the lists' padlocks), so they are out of reach meanwhile.
+ */
+function lockForAnotherAccount(): void {
+  // A run still going belongs to the previous account (see syncEpoch).
+  syncEpoch += 1;
   db.withTransactionSync(() => {
     db.runSync("UPDATE series SET locked = 1 WHERE is_premium = 1");
-    db.runSync(
-      "DELETE FROM questions WHERE series_id IN (SELECT id FROM series WHERE locked = 1)",
-    );
     db.runSync("UPDATE lesson_categories SET locked = 1 WHERE is_premium = 1");
     db.runSync(
       `UPDATE lessons SET locked = 1
         WHERE category_id IN (SELECT id FROM lesson_categories WHERE is_premium = 1)`,
     );
-    db.runSync(
-      "DELETE FROM lesson_signs WHERE lesson_id IN (SELECT id FROM lessons WHERE locked = 1)",
-    );
-    // LOAD-BEARING: the stored etag still says "premium". If the same paid
-    // account signs straight back in, the server would answer 304 to it and
-    // the rows deleted just above would never come back.
+    // LOAD-BEARING: two accounts with the same access share the same tag, so
+    // the server would answer 304 to the new one and the locks set just
+    // above would stay for good. The first check must be a full one.
     db.runSync("DELETE FROM meta WHERE key = 'manifest_etag'");
   });
+  try {
+    lockVideosForAnotherAccount();
+  } catch (e) {
+    console.error("[videos] lock failed:", e);
+  }
   // Screens re-read on a status change; nothing else would tell them.
   setStatus({ ...status });
 }
@@ -331,11 +433,19 @@ function upsertQuestions(rows: ApiQuestion[]): void {
   });
 }
 
-/** Every question of one series, replacing whatever the phone had. */
-async function refreshSeriesRows(seriesId: number): Promise<void> {
+/**
+ * Every question of one series, replacing whatever the phone had. `stale`:
+ * the account changed while the list was on its way (see syncEpoch) — it is
+ * the previous account's, so nothing is written.
+ */
+async function refreshSeriesRows(
+  seriesId: number,
+  stale: () => boolean = () => false,
+): Promise<void> {
   const all = await api<{ questions: ApiQuestion[] }>(
     `/content/series/${seriesId}/questions`,
   );
+  if (stale()) return;
   db.withTransactionSync(() => {
     const ids = all.questions.map((q) => q.id);
     if (ids.length === 0) {
@@ -356,11 +466,16 @@ async function refreshSeriesRows(seriesId: number): Promise<void> {
  * One lesson's signs, replacing whatever the phone had. A sign whose picture
  * or sound key is unchanged keeps its file, so a lesson edited in the panel
  * does not flash back to "not downloaded" while nothing it shows has changed.
+ * `stale`: as in refreshSeriesRows.
  */
-async function refreshLessonSigns(lessonId: number): Promise<void> {
+async function refreshLessonSigns(
+  lessonId: number,
+  stale: () => boolean = () => false,
+): Promise<void> {
   const { signs } = await api<{ signs: ApiSign[] }>(
     `/content/lessons/${lessonId}/signs`,
   );
+  if (stale()) return;
   db.withTransactionSync(() => {
     const before = new Map(
       db
@@ -508,8 +623,9 @@ function jobsFor(kind: DownloadKind, id: number): Job[] {
   return kind === "series" ? seriesJobs(id) : lessonJobs(id);
 }
 
-function recordJob(job: Job, uri: string): void {
-  db.runSync(job.sql, uri, job.id);
+/** Records the file on its row. False = the row is gone (see fetchJobs). */
+function recordJob(job: Job, uri: string): boolean {
+  const { changes } = db.runSync(job.sql, uri, job.id);
   // Flag each question the moment its LAST file lands: the series page counts
   // these to fill its card, and an interrupted download keeps what it finished.
   if (job.question) {
@@ -517,6 +633,54 @@ function recordJob(job: Job, uri: string): void {
       `UPDATE questions SET downloaded = 1 WHERE id = ? AND ${QUESTION_COMPLETE}`,
       job.id,
     );
+  }
+  return changes > 0;
+}
+
+/** The file a media key is stored in, without creating any folder. */
+function storedMediaFile(key: string): File {
+  return new File(Paths.document, "media", ...key.split("/"));
+}
+
+/**
+ * Every media key a row on the phone still points at — a file shared by two
+ * rows, or by a free and a paid item, must outlive the one being removed.
+ */
+function keysInUse(): Set<string> {
+  const keys = new Set<string>();
+  for (const { k } of db.getAllSync<{ k: string | null }>(
+    `SELECT image_key AS k FROM questions
+     UNION SELECT audio_key FROM questions
+     UNION SELECT correction_audio_key FROM questions
+     UNION SELECT image_key FROM lesson_signs
+     UNION SELECT audio_key FROM lesson_signs
+     UNION SELECT image_key FROM lessons
+     UNION SELECT icon_key FROM lesson_categories`,
+  )) {
+    if (k) keys.add(k);
+  }
+  const logo = getMeta("logo_key");
+  if (logo) keys.add(logo);
+  return keys;
+}
+
+/**
+ * Deletes the files of `keys` that no row uses any more. By KEY, not by the
+ * stored path: an app update on iPhone can move the app's folder, which would
+ * leave an old absolute path pointing nowhere and the file in place.
+ */
+function deleteUnusedMedia(keys: Iterable<string>): void {
+  const candidates = new Set(keys);
+  if (candidates.size === 0) return;
+  const inUse = keysInUse();
+  for (const key of candidates) {
+    if (inUse.has(key)) continue;
+    try {
+      const file = storedMediaFile(key);
+      if (file.exists) file.delete();
+    } catch {
+      // Left on the disk: costs space, never correctness.
+    }
   }
 }
 
@@ -574,9 +738,14 @@ async function inParallel<T>(
  * Fetch every file of `jobs` that is not on the phone yet, recording each one
  * as it lands. Returns how many failed. Files already on disk (a key two rows
  * share, or a repair whose rows were re-created) are recorded without a
- * network call.
+ * network call. Once `stale` (signed out), files not started yet are left for
+ * later — they count as failed, and the next run picks them up.
  */
-async function fetchJobs(jobs: Job[], onFile: () => void): Promise<number> {
+async function fetchJobs(
+  jobs: Job[],
+  onFile: () => void,
+  stale: () => boolean = () => false,
+): Promise<number> {
   const byKey = new Map<string, Job[]>();
   for (const job of jobs) {
     const file = mediaFileFor(job.key);
@@ -615,13 +784,19 @@ async function fetchJobs(jobs: Job[], onFile: () => void): Promise<number> {
     async (key) => {
       const waiting = byKey.get(key)!;
       try {
+        if (stale()) throw new Error("signed out");
         const url = urls[key];
         if (!url) throw new Error("missing url");
         const file = mediaFileFor(key);
         // Local-storage urls are relative — resolve against the API host we
         // are actually talking to (survives changing networks).
         await downloadTo(url.startsWith("/") ? `${API_URL}${url}` : url, file);
-        for (const job of waiting) recordJob(job, file.uri);
+        let recorded = false;
+        for (const job of waiting) recorded = recordJob(job, file.uri) || recorded;
+        // Its rows went while it was downloading — the account's access ended
+        // and the check removed that series or lesson. Nothing would ever
+        // point at this file again.
+        if (!recorded) deleteUnusedMedia([key]);
       } catch {
         failed += waiting.length;
       }
@@ -638,7 +813,7 @@ async function fetchJobs(jobs: Job[], onFile: () => void): Promise<number> {
 async function downloadItem(
   kind: DownloadKind,
   id: number,
-  opts: { refresh: boolean; onFile?: () => void },
+  opts: { refresh: boolean; onFile?: () => void; stale?: () => boolean },
 ): Promise<{ failed: number; total: number } | null> {
   const key = itemKey(kind, id);
   if (inFlight.has(key)) return null;
@@ -646,16 +821,20 @@ async function downloadItem(
   bump();
   try {
     if (opts.refresh) {
-      if (kind === "series") await refreshSeriesRows(id);
-      else await refreshLessonSigns(id);
+      if (kind === "series") await refreshSeriesRows(id, opts.stale);
+      else await refreshLessonSigns(id, opts.stale);
     }
     // Read now, not when the sync planned its run: a «تحميل» press may have
     // fetched part of this item in the meantime.
     const jobs = jobsFor(kind, id);
-    const failed = await fetchJobs(jobs, () => {
-      opts.onFile?.();
-      bump();
-    });
+    const failed = await fetchJobs(
+      jobs,
+      () => {
+        opts.onFile?.();
+        bump();
+      },
+      opts.stale,
+    );
     return { failed, total: jobs.length };
   } finally {
     inFlight.delete(key);
@@ -677,8 +856,11 @@ export async function requestDownload(
   id: number,
 ): Promise<DownloadResult> {
   markWanted(kind, id);
+  // Signed out while the list was on its way: it belongs to the account that
+  // left (see syncEpoch), and the download pauses there.
+  const stale = staleSince(syncEpoch);
   try {
-    const r = await downloadItem(kind, id, { refresh: true });
+    const r = await downloadItem(kind, id, { refresh: true, stale });
     if (r === null) return "busy";
     if (r.failed === 0) return "done";
     return r.failed === r.total ? "offline" : "partial";
@@ -696,6 +878,9 @@ export async function requestDownload(
  */
 async function downloadKept(
   report: (p: SyncProgress) => void,
+  // True once the account changed under this run (syncEpoch): stop between
+  // items — what is left belongs to the next run, which starts right after.
+  stale: () => boolean = () => false,
 ): Promise<number> {
   const items: { kind: DownloadKind; id: number; files: number }[] = [];
   for (const { id } of db.getAllSync<{ id: number }>(
@@ -729,15 +914,17 @@ async function downloadKept(
   report({ phase: "media", done, total });
 
   for (const item of items) {
+    if (stale()) break;
     const r = await downloadItem(item.kind, item.id, {
       refresh: false,
       onFile: () => step(),
+      stale,
     });
     // Already being fetched by a «تحميل» press, which reports for itself.
     if (r === null) step(item.files);
     else failed += r.failed;
   }
-  failed += await fetchJobs(artwork, () => step());
+  if (!stale()) failed += await fetchJobs(artwork, () => step(), stale);
   // A question counts as downloaded only when all its files are on disk.
   db.runSync(`UPDATE questions SET downloaded = 1 WHERE ${QUESTION_COMPLETE}`);
   return failed;
@@ -775,6 +962,9 @@ let retryDelay = RETRY_FIRST_MS;
 
 /** After a run: arm the automatic retry if it ended short, disarm it if not. */
 function scheduleRetry(result: SyncResult): void {
+  // The account changed mid-run: the run for the new one is already queued and
+  // decides for itself. Nothing failed, so nothing to retry.
+  if (result === "superseded") return;
   if (result === "synced" || result === "up-to-date") {
     if (retryTimer) clearTimeout(retryTimer);
     retryTimer = null;
@@ -786,17 +976,98 @@ function scheduleRetry(result: SyncResult): void {
   retryDelay = Math.min(retryDelay * 2, RETRY_MAX_MS);
   retryTimer = setTimeout(() => {
     retryTimer = null;
-    // Not in the background: coming back to the app retries straight away,
-    // because maybeSyncOnForeground skips its throttle after a failed run.
-    if (AppState.currentState !== "active") return;
+    // Not in the background, not during a quiz: syncIfDue picks it up the
+    // moment the app is back on screen or the quiz is over, because a failed
+    // run with no retry waiting is due at once.
+    if (AppState.currentState !== "active" || holds > 0) return;
     void runSync();
   }, delay);
+}
+
+/* ---------------- The automatic check (owner request 2026-12-13) --------- */
+
+// Open quizzes (QuizRunner). Automatic checks wait while one is on screen, so
+// a series never changes under a candidate in the middle of it. Account
+// changes, the repair button and «تحميل» presses are not held: the person
+// asked for those.
+let holds = 0;
+
+/** Hold automatic checks while a quiz is open. Returns the release. */
+export function holdAutoSync(): () => void {
+  holds += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    holds -= 1;
+  };
+}
+
+/**
+ * Run a check if one is due: called every AUTO_TICK_MS while the app is
+ * signed in (startAutoSync) and on coming back to the app (`foreground`).
+ * Due = the last good check is a minute old. After a run that ended short the
+ * retry schedule above decides instead (backing off to 5 minutes, so a phone
+ * with no connection is not hammered) — the timer only steps in when that
+ * retry came due while the app was in the background or a quiz was open, and
+ * was skipped.
+ */
+export function syncIfDue(opts: { foreground?: boolean } = {}): void {
+  if (running || holds > 0 || AppState.currentState !== "active") return;
+  const failed =
+    outcome.lastResult === "offline" || outcome.lastResult === "partial";
+  if (failed) {
+    // Coming back to the app is the moment the connection is most likely to
+    // have returned, so that retries at once, whatever the schedule says.
+    if (opts.foreground || retryTimer === null) void runSync();
+    return;
+  }
+  const last = getMeta("last_sync");
+  if (last && Date.now() - new Date(last).getTime() < AUTO_SYNC_MS) return;
+  void runSync();
+}
+
+let autoTimer: ReturnType<typeof setInterval> | null = null;
+
+/**
+ * The once-a-minute check while the app is open on screen. Started by the
+ * signed-in layout; returns the stop. In the background it does nothing
+ * (syncIfDue checks AppState), so it costs no battery or data there.
+ */
+export function startAutoSync(): () => void {
+  if (autoTimer) clearInterval(autoTimer);
+  const timer = setInterval(() => syncIfDue(), AUTO_TICK_MS);
+  autoTimer = timer;
+  return () => {
+    clearInterval(timer);
+    if (autoTimer === timer) autoTimer = null;
+  };
+}
+
+/* ---------------- Access, as the server's manifest reports it ------------ */
+
+const premiumListeners = new Set<(premium: boolean) => void>();
+
+/**
+ * Hear whether the server's latest manifest gives this account full access.
+ * The auth layer re-reads the account when this disagrees with what it holds,
+ * so «الوصول» and the unlock page follow by themselves when the owner opens,
+ * renews or ends access. Servers before 2026-12-13 do not send it.
+ */
+export function onServerPremium(listener: (premium: boolean) => void): () => void {
+  premiumListeners.add(listener);
+  return () => {
+    premiumListeners.delete(listener);
+  };
 }
 
 export async function runSync(
   onProgress?: (p: SyncProgress) => void,
 ): Promise<SyncResult> {
   if (running) return "up-to-date";
+  // Signed out: nothing to sync for (see the header). An automatic retry still
+  // waiting from before the sign-out lands here and does nothing.
+  if (!hasSession()) return "superseded";
   running = true;
   let result: SyncResult = "offline";
   try {
@@ -808,6 +1079,15 @@ export async function runSync(
     outcome = { ...outcome, lastResult: result };
     setStatus({ running: false, progress: null });
     scheduleRetry(result);
+    // The server was reached: a video download cut short (no connection,
+    // the app closed) carries on by itself.
+    if (result === "synced" || result === "up-to-date" || result === "partial") {
+      try {
+        resumeWantedVideos();
+      } catch (e) {
+        console.error("[videos] resume failed:", e);
+      }
+    }
     if (rerunQueued) {
       rerunQueued = false;
       void runSync();
@@ -823,6 +1103,11 @@ async function syncOnce(
     setStatus({ running: true, progress: p });
     onProgress?.(p);
   };
+  // The account / local tables this run belongs to. Once that changes, or the
+  // account signs out, every answer this run got (manifest, question lists)
+  // is no longer this phone's to keep, so it stops before its next write —
+  // see syncEpoch and staleSince.
+  const stale = staleSince(syncEpoch);
   try {
     report({ phase: "checking", done: 0, total: 0 });
 
@@ -836,13 +1121,15 @@ async function syncOnce(
     const res = await apiFetch("/content/manifest", {
       headers: storedEtag ? { "If-None-Match": storedEtag } : {},
     });
+    if (stale()) return "superseded";
     if (res.status === 304) {
       setMeta("last_sync", new Date().toISOString());
       // The catalogue is unchanged, but a series the candidate asked for may
       // still be missing files (the app was closed half-way, the connection
       // dropped). A 304 used to end the run here, which was fine only while
       // every file belonged to the catalogue's own all-or-nothing download.
-      const failed = await downloadKept(report);
+      const failed = await downloadKept(report, stale);
+      if (stale()) return "superseded";
       return failed === 0 && keptFilesMissing() === 0 ? "up-to-date" : "partial";
     }
     if (!res.ok) return "offline";
@@ -850,6 +1137,13 @@ async function syncOnce(
     const newEtag = res.headers.get("etag");
 
     await syncBrandLogo(manifest.logoKey ?? null);
+
+    // Fetched with the token of whoever was signed in when this run started:
+    // if that changed since, none of it may be written (see syncEpoch).
+    if (stale()) return "superseded";
+    if (typeof manifest.premium === "boolean") {
+      for (const listener of premiumListeners) listener(manifest.premium);
+    }
 
     // 2. Upsert series and prune anything absent from the manifest.
     const since = getMeta("last_sync");
@@ -864,6 +1158,11 @@ async function syncOnce(
         .map((r) => [r.id, r]),
     );
     const serverIds = manifest.series.map((s) => s.id);
+    // Media keys of the rows removed below because the manifest says LOCKED —
+    // the account's access ended, or this phone's previous account had access
+    // and this one has not. Their files go too, once the rows are gone
+    // (owner decision 2026-12-14: no access = no paid content on the phone).
+    const lockedKeys: string[] = [];
     db.withTransactionSync(() => {
       if (serverIds.length === 0) {
         db.runSync("DELETE FROM questions");
@@ -902,6 +1201,18 @@ async function syncOnce(
       const lockedIds = manifest.series.filter((s) => s.locked).map((s) => s.id);
       if (lockedIds.length > 0) {
         const ph = lockedIds.map(() => "?").join(",");
+        for (const q of db.getAllSync<{
+          image_key: string;
+          audio_key: string;
+          correction_audio_key: string | null;
+        }>(
+          `SELECT image_key, audio_key, correction_audio_key FROM questions
+            WHERE series_id IN (${ph})`,
+          ...lockedIds,
+        )) {
+          lockedKeys.push(q.image_key, q.audio_key);
+          if (q.correction_audio_key) lockedKeys.push(q.correction_audio_key);
+        }
         db.runSync(`DELETE FROM questions WHERE series_id IN (${ph})`, ...lockedIds);
       }
 
@@ -1004,12 +1315,39 @@ async function syncOnce(
         .map((l) => l.id);
       if (lockedLessonIds.length > 0) {
         const ph = lockedLessonIds.map(() => "?").join(",");
+        for (const g of db.getAllSync<{ image_key: string; audio_key: string | null }>(
+          `SELECT image_key, audio_key FROM lesson_signs WHERE lesson_id IN (${ph})`,
+          ...lockedLessonIds,
+        )) {
+          lockedKeys.push(g.image_key);
+          if (g.audio_key) lockedKeys.push(g.audio_key);
+        }
         db.runSync(
           `DELETE FROM lesson_signs WHERE lesson_id IN (${ph})`,
           ...lockedLessonIds,
         );
       }
     });
+
+    // The files of what was just locked, then the videos: a lesson locked or
+    // deleted takes its videos off the phone, and an account without access
+    // loses its paid «الدروس النظرية» (that list is not in the manifest, so
+    // the manifest's `premium` is what says so). Covers and folder icons stay:
+    // they are the padlocked cards' pictures. Outside the transaction above on
+    // purpose — file deletes must never be able to roll the catalogue back
+    // (the 2026-09-11 lesson). Nor fail the sync: a picture or sound left
+    // behind costs only space (no row points at it any more), and the videos
+    // are looked at again by the next check.
+    try {
+      deleteUnusedMedia(lockedKeys);
+    } catch (e) {
+      console.error("[sync] removing locked files failed:", e);
+    }
+    try {
+      pruneVideos({ premium: manifest.premium });
+    } catch (e) {
+      console.error("[videos] prune failed:", e);
+    }
 
     // 3. Fetch changed questions per unlocked series the phone KEEPS
     //    (updatedAt > last_sync); fall back to a full fetch when the local count
@@ -1030,13 +1368,14 @@ async function syncOnce(
       const { questions } = await api<{ questions: ApiQuestion[] }>(
         `/content/series/${s.id}/questions${query}`,
       );
+      if (stale()) return "superseded";
       upsertQuestions(questions);
       const local =
         db.getFirstSync<{ n: number }>(
           "SELECT COUNT(*) AS n FROM questions WHERE series_id = ?",
           s.id,
         )?.n ?? 0;
-      if (local !== s.questionCount) await refreshSeriesRows(s.id);
+      if (local !== s.questionCount) await refreshSeriesRows(s.id, stale);
       fetched += 1;
       report({ phase: "data", done: fetched, total: unlocked.length });
     }
@@ -1053,11 +1392,17 @@ async function syncOnce(
       const prev = localLessonState.get(l.id);
       const changed =
         !prev || prev.updated_at !== l.updatedAt || prev.n !== l.signCount;
-      if (changed) await refreshLessonSigns(l.id);
+      if (stale()) return "superseded";
+      if (changed) await refreshLessonSigns(l.id, stale);
     }
+    if (stale()) return "superseded";
 
     // 4. The files of everything the phone keeps.
-    const failed = await downloadKept(report);
+    const failed = await downloadKept(report, stale);
+
+    // The tag below says "this phone holds THIS manifest". Saved after the
+    // account changed, it would be a lie the server then confirms with 304s.
+    if (stale()) return "superseded";
 
     // 5. Flip the local version ONLY when every kept file is on disk.
     if (failed === 0 && keptFilesMissing() === 0) {
@@ -1072,6 +1417,10 @@ async function syncOnce(
     lastError = null;
     return "partial";
   } catch (e) {
+    // The account changed and the old one's requests started failing (a paid
+    // list asked for without a token answers 403): not an error worth showing
+    // or retrying — the run for the new account is already queued.
+    if (stale()) return "superseded";
     // Every failure used to return "offline" silently, so a SQL error in this
     // file was indistinguishable from a dead connection — and the repair button
     // told the user to check their internet while the real fault was local.
@@ -1080,23 +1429,6 @@ async function syncOnce(
     lastError = e instanceof Error ? e.message : String(e);
     return "offline";
   }
-}
-
-// Foreground trigger, throttled to once per 5 minutes — except right after a
-// run that ended short: then coming back to the app always retries, since that
-// is the moment the connection is most likely to have returned.
-export async function maybeSyncOnForeground(): Promise<void> {
-  const failed =
-    outcome.lastResult === "offline" || outcome.lastResult === "partial";
-  const last = getMeta("last_sync");
-  if (
-    !failed &&
-    last &&
-    Date.now() - new Date(last).getTime() < FOREGROUND_THROTTLE_MS
-  ) {
-    return;
-  }
-  await runSync();
 }
 
 export function hasLocalContent(): boolean {
@@ -1109,6 +1441,16 @@ export function hasLocalContent(): boolean {
 export async function wipeAndResync(
   onProgress?: (p: SyncProgress) => void,
 ): Promise<SyncResult> {
+  // A run still going was planned against the tables about to be wiped: stop
+  // it, and wait until it has — runSync ignores a call while one is running,
+  // so the resync below would otherwise silently not happen. Moved on every
+  // pass, so a run that slips in meanwhile (a queued re-run, the minute
+  // check) stops at its first step too.
+  syncEpoch += 1;
+  while (running) {
+    syncEpoch += 1;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+  }
   db.withTransactionSync(() => {
     db.runSync("DELETE FROM questions");
     db.runSync("DELETE FROM series");

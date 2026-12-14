@@ -27,12 +27,19 @@ import type {
 } from "../api/types";
 import { registerPushToken, unregisterPushToken } from "../notifications/push";
 import { pushAttempts } from "../quiz/pushAttempts";
-import { lockPremiumContent, requestSync } from "../sync/engine";
+import {
+  claimLocalContent,
+  onServerPremium,
+  requestSync,
+  stopForSignOut,
+} from "../sync/engine";
 import { getAppleCredential, getGoogleIdToken } from "./social";
 
-// SIGN-IN FIRST (owner decision 2026-12-09, undoing the 2026-11-12 guest mode):
-// `user === null` means the root layout shows the sign-in screens and nothing
-// else. Three ways to create an account — the register form, Google + phone,
+// SIGN-IN FIRST (owner decision 2026-12-09, undoing the 2026-11-12 guest mode;
+// 2026-12-14: the last of guest mode removed from the app): `user === null`
+// means the root layout shows the sign-in screens and nothing else, and
+// nothing runs for nobody — no sync, no download, no push registration.
+// Three ways to create an account — the register form, Google + phone,
 // Apple + phone (iPhone) — and each account signs in the way it was created.
 
 /**
@@ -119,6 +126,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [hydrated, setHydrated] = useState(false);
   const [pending, setPending] = useState<PendingSocial | null>(null);
+  // The account as last rendered, for the sync's access listener below.
+  const userRef = useRef<SessionUser | null>(null);
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
   // Read inside callbacks without re-creating them on every change.
   const pendingRef = useRef<PendingSocial | null>(null);
   const updatePending = useCallback((next: PendingSocial | null) => {
@@ -128,19 +140,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     hydrateSession()
-      .then(setUser)
+      .then((found) => {
+        if (found) {
+          try {
+            claimLocalContent(found.id, { atLaunch: true });
+          } catch (e) {
+            // Never the reason the app opens signed out.
+            console.error("[auth] claim at launch failed:", e);
+          }
+        }
+        setUser(found);
+      })
       .catch(() => setUser(null))
       .finally(() => setHydrated(true));
   }, []);
 
   // The server ended the session (the stored tokens are already cleared).
   // Setting user to null is enough to put the sign-in screen up (root layout);
-  // the alert says why.
+  // the alert says why. Nothing on the phone is deleted (stopForSignOut).
   useEffect(
     () =>
       onSessionEnded((reason) => {
+        stopForSignOut();
         setUser(null);
-        leaveAccount();
         Alert.alert(
           "تم تسجيل خروجك",
           // Only one phone can hold a candidate account (2026-11-02), and
@@ -160,13 +182,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       // Captured BEFORE it is cleared: the link alert names the provider.
       const linking = pendingRef.current;
       await storeSession(res.user, res.accessToken, res.refreshToken);
+      // Before the first screen renders: the same account finds the phone as
+      // it left it; ANOTHER account has the previous one's paid items locked
+      // until the check below says what it may have.
+      try {
+        claimLocalContent(res.user.id, { atLaunch: false });
+      } catch (e) {
+        console.error("[auth] claim failed:", e);
+      }
       updatePending(null);
       setUser(res.user);
       void registerPushToken();
-      // An account the allowlist already opened changes the manifest etag,
-      // and this fetches what it unlocked.
+      // The first check for this account: an account the allowlist already
+      // opened changes the manifest etag, and this fetches what it unlocked.
       requestSync();
-      // Results saved on this phone while signed out go up with the account.
+      // Results this phone could not send earlier (no connection) go up now.
       void pushAttempts();
       if (res.link && linking) announceLink(res.link, linking.provider);
       return res.user;
@@ -294,6 +324,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return res.user;
   }, []);
 
+  // Signing out DELETES NOTHING on the phone (owner decision 2026-12-14): the
+  // same account signing back in finds every series, lesson and video as it
+  // left them. Signed out, only the sign-in screens exist, so none of it is
+  // reachable meanwhile. A phone signed out gets no live notification any
+  // more (its token is unregistered here, and nothing registers it as a guest).
   const logout = useCallback(async () => {
     await unregisterPushToken();
     const refreshToken = getRefreshToken();
@@ -302,9 +337,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         () => undefined,
       );
     }
+    // Right before the tokens go, with no wait in between: from here on no
+    // sync or download may keep anything it is handed (see the engine).
+    stopForSignOut();
     await clearSession();
     setUser(null);
-    leaveAccount();
   }, []);
 
   // Not `logout`: its calls would carry the deleted account's token, get a
@@ -312,9 +349,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // who just chose to leave. The server already removed the account's tokens
   // and devices along with it, so there is nothing to tell it.
   const forgetDeletedAccount = useCallback(async () => {
+    stopForSignOut();
     await clearSession();
     setUser(null);
-    leaveAccount();
   }, []);
 
   const refreshUser = useCallback(async () => {
@@ -327,6 +364,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return null;
     }
   }, []);
+
+  // Every manifest says whether this account has full access (checked once a
+  // minute while the app is open). When that disagrees with the account this
+  // phone holds — the owner just opened, renewed or ended access — re-read
+  // it, so the pages showing it follow without a sign-out (2026-12-13). Only
+  // on a difference: /auth/me shares the per-IP /auth limit.
+  useEffect(
+    () =>
+      onServerPremium((premium) => {
+        const current = userRef.current;
+        if (current && current.isPremium !== premium) void refreshUser();
+      }),
+    [refreshUser],
+  );
 
   return (
     <AuthContext.Provider
@@ -349,23 +400,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       {children}
     </AuthContext.Provider>
   );
-}
-
-/**
- * The account is gone from this phone (sign-out, deleted account, or a session
- * the server ended); the session must already be cleared. The next person to
- * sign in on this phone may be someone else.
- */
-function leaveAccount(): void {
-  // Lock paid content NOW, not at the next sync — the phone may be offline.
-  // It also clears the stored etag, so the same account signing straight back
-  // in re-downloads what this deleted instead of getting a 304.
-  lockPremiumContent();
-  // Then confirm it from the server with the free manifest.
-  requestSync();
-  // The daily live push keeps reaching this phone while it is signed out
-  // (owner decision 2026-11-12), as an anonymous device.
-  void registerPushToken();
 }
 
 export function useAuth(): AuthValue {

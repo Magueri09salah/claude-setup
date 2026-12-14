@@ -65,7 +65,10 @@ export interface ManifestLesson {
   locked: boolean;
 }
 
-/** Streamed, never stored locally — see /content/lessons/:id/videos. */
+/**
+ * /content/lessons/:id/videos. Downloaded only when «تحميل» is pressed
+ * (2026-12-13), with a fresh `url` asked for at that moment.
+ */
 export interface ApiLessonVideo {
   id: number;
   lessonId: number;
@@ -95,10 +98,21 @@ export interface ApiPracticalVideo {
   /** Always sent when the video has one, locked or not: it is the teaser. */
   thumbUrl: string | null;
   locked: boolean;
+  /**
+   * Paid or free, whoever asks — a downloaded paid video leaves the phone
+   * with the account. Optional: servers before 2026-12-13 do not send it
+   * (the app then treats the video as paid).
+   */
+  isPremium?: boolean;
 }
 
 export interface Manifest {
   version: number;
+  /**
+   * Whether this account has full access right now, by the server's own
+   * check. Optional: servers before 2026-12-13 do not send it.
+   */
+  premium?: boolean;
   /**
    * The logo the owner set in the panel, or null for the one bundled in the
    * binary. Optional so an app talking to an older API still parses.

@@ -9,7 +9,11 @@ export const db = SQLite.openDatabaseSync("tariq.db");
 // The sync compares this against `synced_schema_version` and ignores its cached
 // etag until one full manifest fetch has succeeded.
 // (v2: series.category — a moto series stayed filed under B until publish.)
-export const LOCAL_SCHEMA_VERSION = 4;
+// (v5, 2026-12-13: no new column — one full fetch to free phones whose stored
+// etag still said "full access" after a sign-out, a download that finished
+// after the logout had saved it back. Signing in again got 304s and the paid
+// series stayed locked. The sync no longer does that; see syncEpoch.)
+export const LOCAL_SCHEMA_VERSION = 5;
 
 // Local mirror of the server content (see architecture skill). DB stores UTC.
 export function migrate(): void {
@@ -68,7 +72,8 @@ export function migrate(): void {
       locked INTEGER NOT NULL DEFAULT 0,
       image_key TEXT,
       image_path TEXT,
-      -- 'SIGNS' (flashcards, synced offline) | 'VIDEOS' (streamed on demand)
+      -- 'SIGNS' (flashcards, synced offline) | 'VIDEOS' (each video
+      -- downloaded on request, see videos/offline.ts)
       kind TEXT NOT NULL DEFAULT 'SIGNS',
       video_count INTEGER NOT NULL DEFAULT 0
     );
@@ -110,6 +115,25 @@ export function migrate(): void {
       kind TEXT NOT NULL,
       item_id INTEGER NOT NULL,
       PRIMARY KEY (kind, item_id)
+    );
+
+    -- The video lists as last seen online (owner decision 2026-12-13: a
+    -- video downloads on «تحميل» and then plays without internet), so the
+    -- pages open offline. source = 'practical' (الدروس النظرية, lesson_id
+    -- NULL) | 'lesson' (a VIDEOS lesson). The FILES are not listed here:
+    -- videos/offline.ts names them by source + id. wanted = «تحميل» was
+    -- pressed and the file is not whole yet; it carries on by itself.
+    CREATE TABLE IF NOT EXISTS videos (
+      source TEXT NOT NULL,
+      id INTEGER NOT NULL,
+      lesson_id INTEGER,
+      order_num INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      size_bytes INTEGER,
+      is_premium INTEGER NOT NULL DEFAULT 1,
+      locked INTEGER NOT NULL DEFAULT 0,
+      wanted INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (source, id)
     );
   `);
 

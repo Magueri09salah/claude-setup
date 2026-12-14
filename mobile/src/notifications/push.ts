@@ -3,7 +3,7 @@ import * as Device from "expo-device";
 import * as Notifications from "expo-notifications";
 import { router } from "expo-router";
 import { Platform } from "react-native";
-import { api } from "../api/client";
+import { api, hasSession } from "../api/client";
 import { getMeta, setMeta } from "../db";
 
 // Foreground behaviour: show the banner even while the app is open.
@@ -36,11 +36,13 @@ async function ensureAndroidChannel(): Promise<void> {
   });
 }
 
-// Ask permission, get the Expo push token, and register it with the API.
-// Safe to call on every launch and every sign-in/out: without a session the
-// API files it under guests (guest mode, 2026-11-12), with one under the
-// account. Silent-fails without a projectId (Expo Go).
+// Ask permission, get the Expo push token, and register it on the signed-in
+// account. Safe to call on every launch and every sign-in. Signed out it does
+// nothing (guest mode removed from the app, 2026-12-14): the API would file a
+// token sent without a session as a guest's, and a signed-out phone gets no
+// notifications. Silent-fails without a projectId (Expo Go).
 export async function registerPushToken(): Promise<string | null> {
+  if (!hasSession()) return null;
   try {
     await ensureAndroidChannel();
     if (!Device.isDevice) return null; // simulators can't receive remote push

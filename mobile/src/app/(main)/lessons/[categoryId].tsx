@@ -33,8 +33,9 @@ import { useBottomInset } from "@/theme/useScreenInsets";
 // (علامات المنع / علامة الإجبار …). That cover is why lessons carry an image.
 //
 // A sign lesson downloads from its own card, on request (owner decision
-// 2026-12-09) — «تحميل», then a loader with n/total, then it opens. Video
-// lessons stream, so there is never anything to download for them.
+// 2026-12-09) — «تحميل», then a loader with n/total, then it opens. A video
+// lesson always opens: each of its videos has its own «تحميل» inside
+// (2026-12-13), so the lesson card has nothing to download itself.
 export default function CategoryScreen() {
   const openLocked = useOpenLocked();
   // Edge-to-edge: the last card would sit under Android's navigation
@@ -142,8 +143,9 @@ export default function CategoryScreen() {
             {lessons.map((l) => {
               const locked = l.locked === 1;
               const readyCount = ready.get(l.id) ?? 0;
-              // VIDEOS lessons stream, so there is nothing to wait for. A
-              // SIGNS lesson opens only once every sign is on disk.
+              // A VIDEOS lesson downloads video by video inside, so there is
+              // nothing to wait for here. A SIGNS lesson opens only once every
+              // sign is on disk.
               const incomplete =
                 !locked && l.kind === "SIGNS" && readyCount < l.sign_count;
               const kept = wanted.has(l.id);
@@ -161,8 +163,8 @@ export default function CategoryScreen() {
                       : incomplete
                         ? void download(l.id)
                         : router.push(
-                            // Videos stream from their own screen; signs are
-                            // the offline flashcard grid.
+                            // Videos download from their own screen; signs
+                            // are the offline flashcard grid.
                             l.kind === "VIDEOS"
                               ? `/lesson/videos/${l.id}`
                               : `/lesson/${l.id}`,

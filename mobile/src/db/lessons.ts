@@ -91,9 +91,13 @@ export function downloadedSignCountsByLesson(): Map<number, number> {
   return new Map(rows.map((r) => [r.lesson_id, r.n]));
 }
 
+// Never a LOCKED lesson's signs — same reason as loadSeriesQuestions.
 export function listSigns(lessonId: number): SignRow[] {
   return db.getAllSync<SignRow>(
-    "SELECT * FROM lesson_signs WHERE lesson_id = ? ORDER BY order_num ASC",
+    `SELECT g.* FROM lesson_signs g
+       JOIN lessons l ON l.id = g.lesson_id
+      WHERE g.lesson_id = ? AND l.locked = 0
+      ORDER BY g.order_num ASC`,
     lessonId,
   );
 }

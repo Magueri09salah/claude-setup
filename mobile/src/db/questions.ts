@@ -42,9 +42,15 @@ function fromRow(r: QuestionRow): LocalQuestion {
 }
 
 // Downloaded questions only — media must be on disk to play (quiz-engine skill).
+// Never a LOCKED series': its rows may still be on the phone for a moment
+// after another account signs in (the engine's claimLocalContent), and the
+// list's padlock is not the only way to reach this screen (a deep link is).
 export function loadSeriesQuestions(seriesId: number): LocalQuestion[] {
   const rows = db.getAllSync<QuestionRow>(
-    "SELECT * FROM questions WHERE series_id = ? AND downloaded = 1 ORDER BY order_num ASC",
+    `SELECT q.* FROM questions q
+       JOIN series s ON s.id = q.series_id
+      WHERE q.series_id = ? AND q.downloaded = 1 AND s.locked = 0
+      ORDER BY q.order_num ASC`,
     seriesId,
   );
   return rows.map(fromRow);

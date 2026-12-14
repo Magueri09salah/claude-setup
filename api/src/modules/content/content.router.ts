@@ -67,6 +67,12 @@ contentRouter.get("/manifest", async (req, res) => {
 
   res.json({
     version,
+    // Whether THIS caller has full access right now. Already in the etag, so
+    // a change always reaches the phone as a 200 — and the app (1.0.2 on)
+    // re-reads the account when this disagrees with the one it holds, so
+    // access the owner opens or renews shows up without a sign-out
+    // (2026-12-13). Older apps ignore it.
+    premium,
     // null = use the logo bundled in the app binary.
     logoKey: settings.logoKey,
     series: series.map((s) => ({
@@ -127,9 +133,11 @@ contentRouter.get("/lessons/:id/signs", async (req, res) => {
   res.json({ signs });
 });
 
-// Videos are STREAMED, not synced: they are orders of magnitude bigger than
-// every other asset, so the app asks for fresh signed urls when the viewer
-// opens the lesson instead of downloading them all up front.
+// Videos are NOT in the sync: they are orders of magnitude bigger than every
+// other asset. Since 2026-12-13 (app 1.0.2) the candidate downloads each one
+// on request — the app asks for this list for a fresh signed url, then plays
+// the file from the phone with no connection. Older apps stream from the url.
+// Either way the url is minted here, per request, after the access check.
 contentRouter.get("/lessons/:id/videos", async (req, res) => {
   const id = z.coerce.number().int().positive().parse(req.params.id);
   const lesson = await prisma.lesson.findUnique({
@@ -160,10 +168,14 @@ contentRouter.get("/lessons/:id/videos", async (req, res) => {
   res.json({ videos });
 });
 
-// الشق التطبيقي — streamed like lesson videos, so signed urls are minted on
-// open rather than cached. GATED per video since 2026-09-25: each row carries
-// its own isPremium, so the owner can leave a couple open as a taster and lock
-// the rest.
+// الشق التطبيقي — downloaded on request like lesson videos (streamed by apps
+// before 1.0.2), so signed urls are minted per request rather than cached.
+// GATED per video since 2026-09-25: each row carries its own isPremium, so the
+// owner can leave a couple open as a taster and lock the rest.
+//
+// `isPremium` is sent too (2026-12-13): the app keeps downloaded videos, and
+// when the account's access ends it must know which of them to delete without
+// reaching this list first — the manifest only says "no access any more".
 //
 // A locked row still ships its TITLE and its POSTER — the owner wants the card
 // to show what the lesson is so it reads as an invitation rather than a blank
@@ -183,6 +195,7 @@ contentRouter.get("/practical-videos", async (req, res) => {
         orderNum: v.orderNum,
         title: v.title,
         sizeBytes: v.sizeBytes,
+        isPremium: v.isPremium,
         locked,
         url: locked ? null : await storage.getSignedUrl(v.videoKey),
         // Signed even when locked — see the note above.

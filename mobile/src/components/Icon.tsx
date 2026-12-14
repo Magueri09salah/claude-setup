@@ -15,9 +15,6 @@ const MAP = {
   forward: "chevron-left",
   close: "close",
   logout: "logout",
-  // Guest mode (2026-11-12): the home menu's ways in.
-  login: "login",
-  accountAdd: "account-plus",
   menu: "menu",
   refresh: "refresh",
   // «تحميل» on a series / lesson the candidate has not downloaded yet.

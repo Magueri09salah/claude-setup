@@ -1,8 +1,9 @@
 import { Image } from "expo-image";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -10,53 +11,94 @@ import {
   View,
 } from "react-native";
 import { preloadInterstitial, showInterstitial } from "@/ads/interstitial";
-import type { ApiLessonVideo } from "@/api/types";
-import { getLessonVideos } from "@/api/videos";
+import { ApiError } from "@/api/client";
+import { useOpenLocked } from "@/auth/useOpenLocked";
 import { Icon } from "@/components/Icon";
 import { PressableScale } from "@/components/PressableScale";
+import {
+  downloadProblem,
+  videoCardLabel,
+  VideoDownloadPill,
+  VideoProgressBar,
+} from "@/components/VideoDownloadBadge";
 import { getLesson } from "@/db/lessons";
 import { gridBasis, useResponsive } from "@/theme/useResponsive";
 import { colors, font, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { useBottomInset } from "@/theme/useScreenInsets";
+import {
+  downloadVideo,
+  loadLessonVideos,
+  savedVideos,
+  useVideoDownloads,
+  videoPicture,
+  videoState,
+  type VideoCard,
+} from "@/videos/offline";
 
-// Video lesson (المركبة). Unlike the sign grid, videos are STREAMED: they are
-// far too large to sit in the offline bundle, so this screen needs a connection
-// and says so plainly when there isn't one.
+// Video lesson (المركبة). Its videos DOWNLOAD ON REQUEST (owner decision
+// 2026-12-13, same as «الدروس النظرية»): a square shows «تحميل · 85 MB»
+// until it is pressed, then its progress, then ▶ — and a downloaded video
+// plays with no connection. The list is remembered, so the page opens
+// offline too once it has been seen online.
 //
-// Tapping a video opens it ALONE on /video, playing by itself (owner request
-// 2026-11-30) — it used to play in a box at the top of this list, off-screen
-// when the tapped row was near the bottom. Nothing plays here any more, so the
-// screen-capture guard moved to /video with the player.
+// Tapping a downloaded video opens it ALONE on /video (owner request
+// 2026-11-30). Nothing plays here, so the screen-capture guard lives on
+// /video with the player.
 //
-// The videos are SQUARE PICTURE CARDS in a grid (owner request, same day),
-// not full-width rows. The picture is the video's own (uploaded per video in
-// the panel, signed with the list like the الدروس النظرية posters); without
+// The videos are SQUARE PICTURE CARDS in a grid (owner request, same day).
+// The picture is the video's own (uploaded per video in the panel); without
 // one, the lesson's own cover — already on the phone — stands in, and a plain
-// ▶ tile only when the lesson has no cover either.
+// tile only when the lesson has no cover either.
+type ListState =
+  | { kind: "loading" }
+  | { kind: "failed" }
+  /** `offline` = the phone's copy, the server could not be reached. */
+  | { kind: "ready"; videos: VideoCard[]; offline: boolean };
+
 export default function VideoLessonScreen() {
   // Edge-to-edge: the last card would sit under Android's navigation
   // bar without this (owner report 2026-09-23).
   const paddingBottom = useBottomInset();
   const { columns } = useResponsive();
   const basis = gridBasis(columns);
+  const openLocked = useOpenLocked();
+  useVideoDownloads(); // re-render on every download change
   const params = useLocalSearchParams<{ lessonId: string }>();
   const id = Number(params.lessonId);
   const lesson = getLesson(id);
 
-  const [videos, setVideos] = useState<ApiLessonVideo[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [list, setList] = useState<ListState>({ kind: "loading" });
 
   const load = useCallback(async () => {
-    setFailed(false);
     try {
-      const r = await getLessonVideos(id);
-      setVideos(r.videos);
-    } catch {
-      setVideos(null);
-      setFailed(true);
+      const videos = await loadLessonVideos(id);
+      setList({
+        kind: "ready",
+        offline: false,
+        videos: videos.map((v) => ({
+          id: v.id,
+          title: v.title,
+          sizeBytes: v.sizeBytes,
+          locked: false,
+          thumbUrl: v.thumbUrl ?? null,
+        })),
+      });
+    } catch (e) {
+      // The lesson is no longer open to this account (its access ended):
+      // what it had downloaded is gone already, the padlock takes over.
+      if (e instanceof ApiError && e.status === 403) {
+        openLocked({ replace: true });
+        return;
+      }
+      const saved = savedVideos("lesson", id);
+      setList(
+        saved.length > 0
+          ? { kind: "ready", offline: true, videos: saved }
+          : { kind: "failed" },
+      );
     }
-  }, [id]);
+  }, [id, openLocked]);
 
   useEffect(() => {
     void load();
@@ -72,24 +114,55 @@ export default function VideoLessonScreen() {
     }, []),
   );
 
+  // A download can end minutes after its tap: its alert is for this page
+  // while it is on screen, never one that pops up over a video playing or
+  // wherever else the candidate went since.
+  const onScreen = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      onScreen.current = true;
+      return () => {
+        onScreen.current = false;
+      };
+    }, []),
+  );
+
   // Blocks a second tap while the ad is up, which would open two videos.
   const [opening, setOpening] = useState(false);
 
-  // Ad FIRST, then the page — so the ad can never play over the video's sound.
-  // Fail-open like the results hand-off: no ad ready, no network or a dead SDK
-  // all resolve at once (≤1.5s), and the video opens without one.
-  const open = async (v: ApiLessonVideo) => {
-    if (opening) return;
-    setOpening(true);
-    try {
-      await showInterstitial({ everyTime: true });
-    } finally {
-      setOpening(false);
+  const open = async (card: VideoCard) => {
+    const state = videoState("lesson", card.id);
+    if (state.kind === "downloaded") {
+      if (opening) return;
+      // Ad FIRST, then the page — so the ad can never play over the video's
+      // sound. Fail-open: no ad ready (offline included), no network or a
+      // dead SDK all resolve at once (≤1.5s), and the video opens without one.
+      setOpening(true);
+      try {
+        await showInterstitial({ everyTime: true });
+      } finally {
+        setOpening(false);
+      }
+      router.push({
+        pathname: "/video",
+        params: { source: "lesson", videoId: String(card.id) },
+      });
+      return;
     }
-    router.push({
-      pathname: "/video",
-      params: { source: "lesson", lessonId: String(id), videoId: String(v.id) },
-    });
+    if (state.kind === "queued" || state.kind === "downloading") return;
+    // No ad for a download: it is shown only before a video is watched.
+    const result = await downloadVideo("lesson", card.id, id);
+    if (!onScreen.current) return;
+    if (result === "locked") {
+      openLocked({ replace: true });
+      return;
+    }
+    if (result === "missing") {
+      void load(); // deleted in the panel meanwhile: the square goes
+      return;
+    }
+    const problem = downloadProblem(result, card.sizeBytes);
+    if (problem) Alert.alert(problem.title, problem.message);
   };
 
   return (
@@ -104,19 +177,20 @@ export default function VideoLessonScreen() {
           </Text>
         </View>
 
-        {videos === null && !failed && (
+        {list.kind === "loading" && (
           <View style={styles.stateCard}>
             <ActivityIndicator color={colors.lessons} />
             <Text style={styles.stateText}>جارٍ تحميل الفيديوهات…</Text>
           </View>
         )}
 
-        {failed && (
+        {list.kind === "failed" && (
           <View style={styles.stateCard}>
             <Icon name="alert" size={30} color={colors.textDim} />
-            <Text style={styles.stateTitle}>تعذّر تحميل الفيديوهات</Text>
+            <Text style={styles.stateTitle}>تعذّر تحميل القائمة</Text>
             <Text style={styles.stateText}>
-              الفيديوهات تحتاج اتصالاً بالإنترنت — تحقق من الاتصال وحاول مجدداً.
+              قائمة الفيديوهات تحتاج اتصالاً بالإنترنت في المرة الأولى — تحقق
+              من الاتصال وحاول مجدداً.
             </Text>
             <PressableScale onPress={() => void load()} style={styles.retry}>
               <Text style={styles.retryText}>إعادة المحاولة</Text>
@@ -124,7 +198,16 @@ export default function VideoLessonScreen() {
           </View>
         )}
 
-        {videos?.length === 0 && (
+        {list.kind === "ready" && list.offline && (
+          <View style={styles.offlineNote}>
+            <Text style={styles.offlineText}>
+              أنت غير متصل بالإنترنت — الفيديوهات المحمّلة تعمل بدون اتصال.
+            </Text>
+            <Icon name="alert" size={18} color={colors.textDim} />
+          </View>
+        )}
+
+        {list.kind === "ready" && list.videos.length === 0 && (
           <View style={styles.stateCard}>
             <Icon name="video" size={30} color={colors.textDim} />
             <Text style={styles.stateTitle}>لا توجد فيديوهات بعد</Text>
@@ -133,41 +216,55 @@ export default function VideoLessonScreen() {
         )}
 
         <View style={styles.grid}>
-          {videos?.map((v, i) => {
-            const picture = v.thumbUrl ?? lesson?.image_path ?? null;
-            return (
-              <PressableScale
-                key={v.id}
-                onPress={() => void open(v)}
-                style={[styles.card, { width: basis }]}
-                accessibilityLabel={`${v.title} — الفيديو ${i + 1}`}
-              >
-                <View style={styles.thumbWrap}>
-                  {picture ? (
-                    <Image
-                      source={{ uri: picture }}
-                      style={styles.thumb}
-                      contentFit="cover"
-                    />
-                  ) : (
-                    <View style={[styles.thumb, styles.thumbFallback]}>
-                      <Icon name="video" size={32} color={colors.lessons} />
-                    </View>
+          {list.kind === "ready" &&
+            list.videos.map((v) => {
+              const state = videoState("lesson", v.id);
+              const picture =
+                videoPicture("lesson", v) ?? lesson?.image_path ?? null;
+              return (
+                <PressableScale
+                  key={v.id}
+                  onPress={() => void open(v)}
+                  style={[styles.card, { width: basis }]}
+                  accessibilityLabel={videoCardLabel(
+                    v.title,
+                    false,
+                    state,
+                    v.sizeBytes,
                   )}
-                  {/* Centred ▶ so the square reads as a video, not a photo. */}
-                  <View style={styles.playOverlay} pointerEvents="none">
-                    <View style={styles.playBadge}>
-                      <Icon name="play" size={22} color={colors.text} />
+                >
+                  <View style={styles.thumbWrap}>
+                    {picture ? (
+                      <Image
+                        source={{ uri: picture }}
+                        style={styles.thumb}
+                        contentFit="cover"
+                      />
+                    ) : (
+                      <View style={[styles.thumb, styles.thumbFallback]}>
+                        <Icon name="video" size={32} color={colors.lessons} />
+                      </View>
+                    )}
+                    {/* Centred: ▶ once on the phone, so the square reads as a
+                        video — before that, what pressing it will do. */}
+                    <View style={styles.overlay} pointerEvents="none">
+                      {state.kind === "downloaded" ? (
+                        <View style={styles.playBadge}>
+                          <Icon name="play" size={22} color={colors.text} />
+                        </View>
+                      ) : (
+                        <VideoDownloadPill state={state} sizeBytes={v.sizeBytes} />
+                      )}
                     </View>
+                    <VideoProgressBar state={state} />
                   </View>
-                </View>
-                {/* Title only — no number, no size (owner request 2026-11-30). */}
-                <Text style={styles.cardTitle} numberOfLines={2}>
-                  {v.title}
-                </Text>
-              </PressableScale>
-            );
-          })}
+                  {/* Title only — no number, no size (owner request 2026-11-30). */}
+                  <Text style={styles.cardTitle} numberOfLines={2}>
+                    {v.title}
+                  </Text>
+                </PressableScale>
+              );
+            })}
         </View>
       </ScrollView>
     </ScreenBackground>
@@ -201,16 +298,17 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceAlt,
   },
   thumbFallback: { alignItems: "center", justifyContent: "center" },
-  playOverlay: {
+  overlay: {
     ...StyleSheet.absoluteFillObject,
     alignItems: "center",
     justifyContent: "center",
+    padding: space.sm,
   },
   playBadge: {
     width: 44,
     height: 44,
     borderRadius: radius.pill,
-    backgroundColor: "rgba(20,21,25,0.6)",
+    backgroundColor: colors.scrim,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -221,6 +319,24 @@ const styles = StyleSheet.create({
     textAlign: "center",
     // Two lines reserved so every card in the grid is the same height.
     minHeight: 2 * 20,
+  },
+  offlineNote: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+  },
+  offlineText: {
+    flex: 1,
+    fontFamily: font.medium,
+    fontSize: 13,
+    color: colors.textDim,
+    textAlign: "right",
   },
   stateCard: {
     backgroundColor: colors.surface,

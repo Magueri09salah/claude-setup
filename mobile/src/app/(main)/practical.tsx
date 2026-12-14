@@ -1,78 +1,140 @@
 import { Image } from "expo-image";
-import { router } from "expo-router";
-import { useCallback, useEffect, useState } from "react";
+import { router, useFocusEffect } from "expo-router";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   View,
 } from "react-native";
-import type { ApiPracticalVideo } from "@/api/types";
-import { getPracticalVideos } from "@/api/videos";
 import { useAuth } from "@/auth/AuthContext";
 import { useOpenLocked } from "@/auth/useOpenLocked";
 import { Icon } from "@/components/Icon";
 import { PressableScale } from "@/components/PressableScale";
+import {
+  downloadProblem,
+  videoCardLabel,
+  VideoDownloadPill,
+  VideoProgressBar,
+} from "@/components/VideoDownloadBadge";
 import { gridBasis, useResponsive } from "@/theme/useResponsive";
 import { colors, font, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { useBottomInset } from "@/theme/useScreenInsets";
+import {
+  downloadVideo,
+  loadPracticalVideos,
+  savedVideos,
+  useVideoDownloads,
+  videoPicture,
+  videoState,
+  type VideoCard,
+} from "@/videos/offline";
 
-// «الدروس النظرية» (the home card; route /practical) — a flat grid of
-// streamed videos, so this screen needs a connection and says so plainly when
-// there isn't one.
+// «الدروس النظرية» (the home card; route /practical) — a flat grid of videos
+// that DOWNLOAD ON REQUEST (owner decision 2026-12-13): a card shows
+// «تحميل · 85 MB» until it is pressed, then its progress, then ▶. A
+// downloaded video plays with no connection at all, and the list itself is
+// remembered, so this page opens offline too once it has been seen online.
 //
-// Tapping a video opens it ALONE on /video, playing by itself (owner request
-// 2026-11-30). It used to play in a box at the top of this grid, so a video
-// near the bottom started off-screen. Nothing plays here any more, which is
-// why this list no longer carries the screen-capture guard: the posters are
-// deliberately public teasers, and the guard now lives on /video.
+// Tapping a downloaded video opens it ALONE on /video (owner request
+// 2026-11-30). Nothing plays here, which is why this list carries no
+// screen-capture guard: the posters are deliberately public teasers, and the
+// guard lives on /video.
+type ListState =
+  | { kind: "loading" }
+  | { kind: "failed" }
+  /** `offline` = the phone's copy, the server could not be reached. */
+  | { kind: "ready"; videos: VideoCard[]; offline: boolean };
+
 export default function PracticalScreen() {
   const { user } = useAuth();
   const openLocked = useOpenLocked();
+  useVideoDownloads(); // re-render on every download change
 
   // Edge-to-edge: the last card would sit under Android's navigation
   // bar without this (owner report 2026-09-23).
   const paddingBottom = useBottomInset();
   const { columns } = useResponsive();
   const basis = gridBasis(columns);
-  const [videos, setVideos] = useState<ApiPracticalVideo[] | null>(null);
-  const [failed, setFailed] = useState(false);
+  const [list, setList] = useState<ListState>({ kind: "loading" });
 
   const load = useCallback(async () => {
-    setFailed(false);
     try {
-      const r = await getPracticalVideos();
-      setVideos(r.videos);
+      const videos = await loadPracticalVideos();
+      setList({
+        kind: "ready",
+        offline: false,
+        videos: videos.map((v) => ({
+          id: v.id,
+          title: v.title,
+          sizeBytes: v.sizeBytes,
+          locked: v.locked,
+          thumbUrl: v.thumbUrl,
+        })),
+      });
     } catch {
-      setVideos(null);
-      setFailed(true);
+      const saved = savedVideos("practical", null);
+      setList(
+        saved.length > 0
+          ? { kind: "ready", offline: true, videos: saved }
+          : { kind: "failed" },
+      );
     }
   }, []);
 
-  // Re-asked whenever the account changes: `locked` is decided server-side per
-  // caller, and this screen stays mounted under the register screen a guest
-  // opens from a padlocked card (guest mode, 2026-11-12). Without the reload a
-  // candidate the allowlist opened on sign-up would come back to the guest's
-  // locked list.
-  const accountKey = user ? `${user.id}:${user.isPremium ? 1 : 0}` : "guest";
+  // Re-asked whenever the account's access changes: `locked` is decided
+  // server-side per caller, and access can open while the app is in use.
+  const accountKey = `${user?.id ?? ""}:${user?.isPremium ? 1 : 0}`;
   useEffect(() => {
     void load();
   }, [load, accountKey]);
 
-  // A locked video never reaches /video: the padlock goes to sign-up or
-  // /unlock, exactly as before.
-  const open = (v: ApiPracticalVideo) => {
-    if (v.locked) {
+  // A download can end minutes after its tap: its alert is for this page
+  // while it is on screen, never one that pops up over a video playing or
+  // wherever else the candidate went since.
+  const onScreen = useRef(false);
+  useFocusEffect(
+    useCallback(() => {
+      onScreen.current = true;
+      return () => {
+        onScreen.current = false;
+      };
+    }, []),
+  );
+
+  const open = async (card: VideoCard) => {
+    // A locked video is never downloaded: the padlock leads where it always did.
+    if (card.locked) {
       openLocked();
       return;
     }
-    router.push({
-      pathname: "/video",
-      params: { source: "practical", videoId: String(v.id) },
-    });
+    const state = videoState("practical", card.id);
+    if (state.kind === "downloaded") {
+      router.push({
+        pathname: "/video",
+        params: { source: "practical", videoId: String(card.id) },
+      });
+      return;
+    }
+    if (state.kind === "queued" || state.kind === "downloading") return;
+    const result = await downloadVideo("practical", card.id, null);
+    if (!onScreen.current) return;
+    if (result === "locked") {
+      // Access ended since the list was read: the card turns into a padlock.
+      void load();
+      openLocked();
+      return;
+    }
+    if (result === "missing") {
+      void load(); // deleted in the panel meanwhile: the card goes
+      return;
+    }
+    const problem = downloadProblem(result, card.sizeBytes);
+    if (problem) Alert.alert(problem.title, problem.message);
   };
 
   return (
@@ -85,20 +147,20 @@ export default function PracticalScreen() {
           <Text style={[styles.title, styles.titleFlex]}>الدروس النظرية</Text>
         </View>
 
-        {videos === null && !failed && (
+        {list.kind === "loading" && (
           <View style={styles.stateCard}>
             <ActivityIndicator color={colors.lessons} />
             <Text style={styles.stateText}>جارٍ تحميل الفيديوهات…</Text>
           </View>
         )}
 
-        {failed && (
+        {list.kind === "failed" && (
           <View style={styles.stateCard}>
             <Icon name="alert" size={30} color={colors.textDim} />
-            <Text style={styles.stateTitle}>تعذّر تحميل الفيديوهات</Text>
+            <Text style={styles.stateTitle}>تعذّر تحميل القائمة</Text>
             <Text style={styles.stateText}>
-              الدروس النظرية تحتاج اتصالاً بالإنترنت — تحقق من الاتصال وحاول
-              مجدداً.
+              قائمة الفيديوهات تحتاج اتصالاً بالإنترنت في المرة الأولى — تحقق
+              من الاتصال وحاول مجدداً.
             </Text>
             <PressableScale onPress={() => void load()} style={styles.retry}>
               <Text style={styles.retryText}>إعادة المحاولة</Text>
@@ -106,69 +168,87 @@ export default function PracticalScreen() {
           </View>
         )}
 
-        {videos?.length === 0 && (
+        {list.kind === "ready" && list.offline && (
+          <View style={styles.offlineNote}>
+            <Text style={styles.offlineText}>
+              أنت غير متصل بالإنترنت — الفيديوهات المحمّلة تعمل بدون اتصال.
+            </Text>
+            <Icon name="alert" size={18} color={colors.textDim} />
+          </View>
+        )}
+
+        {list.kind === "ready" && list.videos.length === 0 && (
           <View style={styles.stateCard}>
             <Icon name="video" size={30} color={colors.textDim} />
-            <Text style={styles.stateTitle}>لا توجد دروس تطبيقية بعد</Text>
+            <Text style={styles.stateTitle}>لا توجد دروس بعد</Text>
             <Text style={styles.stateText}>سيصل المحتوى قريباً.</Text>
           </View>
         )}
 
         <View style={styles.grid}>
-          {videos?.map((v, i) => {
-            return (
-              <PressableScale
-                key={v.id}
-                onPress={() => open(v)}
-                style={[
-                  styles.card,
-                  { width: basis },
-                  v.locked && styles.cardLocked,
-                ]}
-                accessibilityLabel={
-                  v.locked
-                    ? `${v.title} — مقفل`
-                    : `${v.title} — الدرس ${i + 1}`
-                }
-              >
-                <View style={styles.thumbWrap}>
-                  {v.thumbUrl ? (
-                    <Image
-                      source={{ uri: v.thumbUrl }}
-                      style={styles.thumb}
-                      contentFit="cover"
-                    />
-                  ) : (
-                    <View style={[styles.thumb, styles.thumbFallback]}>
-                      <Icon
-                        name={v.locked ? "lock" : "video"}
-                        size={28}
-                        color={v.locked ? colors.premium : colors.lessons}
+          {list.kind === "ready" &&
+            list.videos.map((v) => {
+              const state = videoState("practical", v.id);
+              const picture = videoPicture("practical", v);
+              return (
+                <PressableScale
+                  key={v.id}
+                  onPress={() => void open(v)}
+                  style={[
+                    styles.card,
+                    { width: basis },
+                    v.locked && styles.cardLocked,
+                  ]}
+                  accessibilityLabel={videoCardLabel(
+                    v.title,
+                    v.locked,
+                    state,
+                    v.sizeBytes,
+                  )}
+                >
+                  <View style={styles.thumbWrap}>
+                    {picture ? (
+                      <Image
+                        source={{ uri: picture }}
+                        style={styles.thumb}
+                        contentFit="cover"
                       />
+                    ) : (
+                      <View style={[styles.thumb, styles.thumbFallback]}>
+                        <Icon
+                          name={v.locked ? "lock" : "video"}
+                          size={28}
+                          color={v.locked ? colors.premium : colors.lessons}
+                        />
+                      </View>
+                    )}
+                    {/* Every state rides on the picture instead of a line under
+                        the title, so all the cards stay the same height. */}
+                    <View style={styles.badgeSpot}>
+                      {v.locked ? (
+                        <View style={[styles.playBadge, styles.lockedBadge]}>
+                          <Icon name="lock" size={14} color={colors.premium} />
+                          <Text style={styles.lockedText}>مقفل</Text>
+                        </View>
+                      ) : state.kind === "downloaded" ? (
+                        <View style={styles.playBadge}>
+                          <Icon name="play" size={16} color={colors.text} />
+                        </View>
+                      ) : (
+                        <VideoDownloadPill state={state} sizeBytes={v.sizeBytes} />
+                      )}
                     </View>
-                  )}
-                  {/* «مقفل» rides on the picture instead of a line under the
-                      title, so locked and open cards stay the same height. */}
-                  {v.locked ? (
-                    <View style={[styles.playBadge, styles.lockedBadge]}>
-                      <Icon name="lock" size={14} color={colors.premium} />
-                      <Text style={styles.lockedText}>مقفل</Text>
-                    </View>
-                  ) : (
-                    <View style={styles.playBadge}>
-                      <Icon name="play" size={16} color={colors.text} />
-                    </View>
-                  )}
-                </View>
-                {/* Title only (owner request 2026-11-30): no number, no size
-                    line — and no «اشتراك» wording, which the stores read as
-                    selling digital access. */}
-                <Text style={styles.cardTitle} numberOfLines={2}>
-                  {v.title}
-                </Text>
-              </PressableScale>
-            );
-          })}
+                    <VideoProgressBar state={state} />
+                  </View>
+                  {/* Title only (owner request 2026-11-30): no number, no size
+                      line — and no «اشتراك» wording, which the stores read as
+                      selling digital access. */}
+                  <Text style={styles.cardTitle} numberOfLines={2}>
+                    {v.title}
+                  </Text>
+                </PressableScale>
+              );
+            })}
         </View>
       </ScrollView>
     </ScreenBackground>
@@ -206,14 +286,19 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceAlt,
   },
   thumbFallback: { alignItems: "center", justifyContent: "center" },
-  playBadge: {
+  // Top-left corner of the picture; the pill may grow to the right.
+  badgeSpot: {
     position: "absolute",
     top: space.sm,
     left: space.sm,
+    right: space.sm,
+    alignItems: "flex-start",
+  },
+  playBadge: {
     width: 30,
     height: 30,
     borderRadius: radius.pill,
-    backgroundColor: "rgba(20,21,25,0.6)",
+    backgroundColor: colors.scrim,
     alignItems: "center",
     justifyContent: "center",
   },
@@ -232,6 +317,24 @@ const styles = StyleSheet.create({
     textAlign: "center",
     // Two lines reserved so every card is the same height.
     minHeight: 2 * 20,
+  },
+  offlineNote: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: space.sm,
+    backgroundColor: colors.surface,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: colors.border,
+    paddingHorizontal: space.md,
+    paddingVertical: space.sm,
+  },
+  offlineText: {
+    flex: 1,
+    fontFamily: font.medium,
+    fontSize: 13,
+    color: colors.textDim,
+    textAlign: "right",
   },
   stateCard: {
     backgroundColor: colors.surface,
