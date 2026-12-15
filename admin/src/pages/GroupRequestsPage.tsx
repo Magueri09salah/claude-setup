@@ -5,6 +5,7 @@ import {
   Card,
   Group,
   Modal,
+  Pagination,
   Select,
   SimpleGrid,
   Stack,
@@ -30,6 +31,26 @@ import type { GroupRequest, GroupRequestStatus } from "../api/types";
 import { formatCasablanca } from "../casablanca";
 import { exportExcel, exportPdf, type ExportColumn } from "../export";
 import { notifyError, notifySuccess } from "../notify";
+import { RENEW_WINDOW_DAYS } from "../renewal";
+
+/**
+ * Rows per page (owner request 2026-12-14, like المستخدمون). Paged on the
+ * SERVER: the page used to receive the newest 1000 requests and nothing past
+ * them.
+ */
+const PAGE_SIZE = 100;
+/** The API's own pageSize cap — the exports read every page at this size. */
+const EXPORT_PAGE_SIZE = 500;
+
+type StatusCounts = Record<GroupRequestStatus, number>;
+
+interface GroupRequestsResponse {
+  requests: GroupRequest[];
+  /** Requests matching every filter, status included — what the pages cover. */
+  total: number;
+  /** Per status, over the search + dates only: the counter cards. */
+  counts: StatusCounts;
+}
 
 const STATUS_META: Record<
   GroupRequestStatus,
@@ -70,6 +91,14 @@ function daysLeft(until: string | null): number | null {
  */
 export function GroupRequestsPage() {
   const [requests, setRequests] = useState<GroupRequest[]>([]);
+  const [total, setTotal] = useState(0);
+  const [counts, setCounts] = useState<StatusCounts>({
+    PENDING: 0,
+    APPROVED: 0,
+    REJECTED: 0,
+  });
+  const [page, setPage] = useState(1);
+  const [exporting, setExporting] = useState(false);
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<"all" | GroupRequestStatus>("all");
   const [from, setFrom] = useState("");
@@ -81,24 +110,75 @@ export function GroupRequestsPage() {
   const [approving, setApproving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<GroupRequest | null>(null);
 
-  const load = useCallback(async () => {
-    try {
-      const params = new URLSearchParams({ status });
+  const requestsUrl = useCallback(
+    (p: number, size: number) => {
+      const params = new URLSearchParams({
+        status,
+        page: String(p),
+        pageSize: String(size),
+      });
       if (search.trim()) params.set("search", search.trim());
       if (from) params.set("from", from);
       if (to) params.set("to", to);
-      const r = await api<{ requests: GroupRequest[] }>(
-        `/admin/group-requests?${params.toString()}`,
-      );
+      return `/admin/group-requests?${params.toString()}`;
+    },
+    [search, status, from, to],
+  );
+
+  const load = useCallback(async () => {
+    try {
+      const r = await api<GroupRequestsResponse>(requestsUrl(page, PAGE_SIZE));
+      // Past the end — the last rows of the last page were just deleted, or
+      // handled out of the status filter. Step back to the new last page;
+      // changing `page` reloads by itself.
+      if (r.requests.length === 0 && page > 1) {
+        setPage(Math.max(1, Math.ceil(r.total / PAGE_SIZE)));
+        return;
+      }
       setRequests(r.requests);
+      setTotal(r.total);
+      setCounts(r.counts);
     } catch (e) {
       notifyError(e);
     }
-  }, [search, status, from, to]);
+  }, [requestsUrl, page]);
 
   useEffect(() => {
-    void load();
+    // A short pause, so typing in the search box asks once, not per letter.
+    const t = setTimeout(() => void load(), 250);
+    return () => clearTimeout(t);
   }, [load]);
+
+  const pageCount = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const firstRow = total === 0 ? 0 : (page - 1) * PAGE_SIZE + 1;
+  const lastRow = Math.min(page * PAGE_SIZE, total);
+
+  const goToPage = (p: number) => {
+    setPage(p);
+    // The pager sits under 100 rows; the next page should start at its top.
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  // Exports follow the current filters, but across EVERY page — an export of
+  // "page 3" is never what is wanted. Read at the API's maximum page size;
+  // deduped by id because a request arriving mid-export shifts every later
+  // row down by one.
+  const runExport = async (write: (rows: GroupRequest[]) => void) => {
+    setExporting(true);
+    try {
+      const byId = new Map<string, GroupRequest>();
+      for (let p = 1; ; p++) {
+        const r = await api<GroupRequestsResponse>(requestsUrl(p, EXPORT_PAGE_SIZE));
+        for (const row of r.requests) byId.set(row.id, row);
+        if (r.requests.length < EXPORT_PAGE_SIZE || p * EXPORT_PAGE_SIZE >= r.total) break;
+      }
+      write([...byId.values()]);
+    } catch (e) {
+      notifyError(e);
+    } finally {
+      setExporting(false);
+    }
+  };
 
   const approve = async () => {
     if (!approveTarget) return;
@@ -183,8 +263,11 @@ export function GroupRequestsPage() {
     },
   ];
 
-  const pending = requests.filter((r) => r.status === "PENDING").length;
-  const approved = requests.filter((r) => r.status === "APPROVED").length;
+  // Over EVERY request matching the search and dates (the server counts them),
+  // not the 100 on screen and not the status filter.
+  const pending = counts.PENDING;
+  const approved = counts.APPROVED;
+  const allRequests = counts.PENDING + counts.APPROVED + counts.REJECTED;
 
   return (
     <Stack>
@@ -192,17 +275,19 @@ export function GroupRequestsPage() {
         <div>
           <Title order={3}>طلبات التسجيل في المجموعة</Title>
           <Text c="dimmed" size="sm">
-            {requests.length} طلباً — المترشحون الذين طلبوا الانضمام من داخل
-            التطبيق
+            {total} طلباً — المترشحون الذين طلبوا الانضمام من داخل التطبيق
           </Text>
         </div>
         <Group>
           <Button
             variant="default"
             leftSection={<IconFileSpreadsheet size={16} />}
-            disabled={requests.length === 0}
+            disabled={total === 0}
+            loading={exporting}
             onClick={() =>
-              exportExcel("طلبات المجموعة", exportColumns, requests)
+              void runExport((rows) =>
+                exportExcel("طلبات المجموعة", exportColumns, rows),
+              )
             }
           >
             Excel
@@ -210,8 +295,13 @@ export function GroupRequestsPage() {
           <Button
             variant="default"
             leftSection={<IconPrinter size={16} />}
-            disabled={requests.length === 0}
-            onClick={() => exportPdf("طلبات المجموعة", exportColumns, requests)}
+            disabled={total === 0}
+            loading={exporting}
+            onClick={() =>
+              void runExport((rows) =>
+                exportPdf("طلبات المجموعة", exportColumns, rows),
+              )
+            }
           >
             PDF
           </Button>
@@ -252,7 +342,7 @@ export function GroupRequestsPage() {
             مجموع الطلبات
           </Text>
           <Text fz={28} fw={700} mt={4}>
-            {requests.length}
+            {allRequests}
           </Text>
         </Card>
       </SimpleGrid>
@@ -264,13 +354,19 @@ export function GroupRequestsPage() {
               placeholder="بحث باسم المستخدم أو الهاتف…"
               leftSection={<IconSearch size={16} />}
               value={search}
-              onChange={(e) => setSearch(e.currentTarget.value)}
+              onChange={(e) => {
+                setSearch(e.currentTarget.value);
+                setPage(1);
+              }}
               w={280}
             />
             <Select
               placeholder="كل الحالات"
               value={status}
-              onChange={(v) => setStatus((v as typeof status) ?? "all")}
+              onChange={(v) => {
+                setStatus((v as typeof status) ?? "all");
+                setPage(1);
+              }}
               data={[
                 { value: "all", label: "كل الحالات" },
                 ...(
@@ -285,13 +381,19 @@ export function GroupRequestsPage() {
               type="date"
               label="من"
               value={from}
-              onChange={(e) => setFrom(e.currentTarget.value)}
+              onChange={(e) => {
+                setFrom(e.currentTarget.value);
+                setPage(1);
+              }}
             />
             <TextInput
               type="date"
               label="إلى"
               value={to}
-              onChange={(e) => setTo(e.currentTarget.value)}
+              onChange={(e) => {
+                setTo(e.currentTarget.value);
+                setPage(1);
+              }}
             />
             {(from || to) && (
               <Button
@@ -300,6 +402,7 @@ export function GroupRequestsPage() {
                 onClick={() => {
                   setFrom("");
                   setTo("");
+                  setPage(1);
                 }}
               >
                 مسح
@@ -347,7 +450,10 @@ export function GroupRequestsPage() {
                     </Table.Td>
                     <Table.Td>
                       {r.user.isPremium ? (
-                        <Text size="xs" c={left !== null && left < 14 ? "orange" : "green"}>
+                        <Text
+                          size="xs"
+                          c={left !== null && left <= RENEW_WINDOW_DAYS ? "orange" : "green"}
+                        >
                           مفتوح{left !== null ? ` · ${left} يوم` : ""}
                         </Text>
                       ) : (
@@ -431,6 +537,25 @@ export function GroupRequestsPage() {
             </Table.Tbody>
           </Table>
         </Table.ScrollContainer>
+
+        {total > 0 && (
+          <Group justify="space-between" mt="md">
+            {/* Words, not "1–100": in this RTL page a dash between two numbers
+                is laid out right-to-left and would read "100–1". */}
+            <Text size="sm" c="dimmed">
+              عرض {firstRow} إلى {lastRow} من أصل {total}
+            </Text>
+            {pageCount > 1 && (
+              <Pagination
+                total={pageCount}
+                value={page}
+                onChange={goToPage}
+                siblings={1}
+                boundaries={1}
+              />
+            )}
+          </Group>
+        )}
       </Card>
 
       <Modal

@@ -1061,17 +1061,68 @@ export function onServerPremium(listener: (premium: boolean) => void): () => voi
   };
 }
 
+/* ---------------- Refresh by hand (owner request 2026-12-15) -------------- */
+
+/**
+ * What a refresh reports back. "downloading" = the server was checked and the
+ * new rows are in; their files are still coming, and each card shows its own
+ * progress — a spinner must not sit there for the minutes a new series takes.
+ */
+export type RefreshResult = SyncResult | "downloading";
+
+// Id of the latest run started. A refresh waits for a run that started AFTER
+// it was pressed: one already going may have read the manifest before the
+// owner published, so it cannot answer "is there anything new?".
+let runSeq = 0;
+let refreshWaiters: { from: number; resolve: (r: RefreshResult) => void }[] = [];
+
+function settleRefresh(upTo: number, result: RefreshResult): void {
+  if (refreshWaiters.length === 0) return;
+  const waiting: typeof refreshWaiters = [];
+  for (const w of refreshWaiters) {
+    if (w.from <= upTo) w.resolve(result);
+    else waiting.push(w);
+  }
+  refreshWaiters = waiting;
+}
+
+/**
+ * The refresh button and pull-to-refresh on home and the series list: ask the
+ * server NOW instead of waiting for the once-a-minute check. Resolves once the
+ * server has answered and the new rows are stored ("downloading"), or when the
+ * run ends — "offline" when there was no connection.
+ *
+ * Not held by holdAutoSync (the candidate asked for it), and it never moves
+ * syncEpoch: a download already running is not thrown away, the fresh check
+ * simply runs right after it (the same queue a sign-in uses).
+ */
+export function refreshNow(): Promise<RefreshResult> {
+  return new Promise((resolve) => {
+    refreshWaiters.push({ from: runSeq + 1, resolve });
+    if (running) rerunQueued = true;
+    else void runSync();
+  });
+}
+
 export async function runSync(
   onProgress?: (p: SyncProgress) => void,
 ): Promise<SyncResult> {
   if (running) return "up-to-date";
   // Signed out: nothing to sync for (see the header). An automatic retry still
   // waiting from before the sign-out lands here and does nothing.
-  if (!hasSession()) return "superseded";
+  if (!hasSession()) {
+    settleRefresh(Number.POSITIVE_INFINITY, "superseded");
+    return "superseded";
+  }
   running = true;
+  const runId = ++runSeq;
   let result: SyncResult = "offline";
   try {
-    result = await syncOnce(onProgress);
+    result = await syncOnce((p) => {
+      // Rows are in, files start: what a refresh was waiting for.
+      if (p.phase === "media") settleRefresh(runId, "downloading");
+      onProgress?.(p);
+    });
   } finally {
     running = false;
     // Recorded BEFORE the status change goes out, so a screen re-reading on it
@@ -1088,6 +1139,9 @@ export async function runSync(
         console.error("[videos] resume failed:", e);
       }
     }
+    // Before the re-run below: a refresh pressed DURING this run waits for
+    // that one (its `from` is past this runId), not for this.
+    settleRefresh(runId, result);
     if (rerunQueued) {
       rerunQueued = false;
       void runSync();

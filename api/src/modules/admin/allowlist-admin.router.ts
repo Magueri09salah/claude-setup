@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ApiError } from "../../middleware/errors";
 import { prisma } from "../../prisma";
 import { applyAllowlistToExistingUser } from "../premium/allowlist.service";
-import { extendPremium, PREMIUM_MONTHS } from "../premium/duration";
+import { extendPremium, PREMIUM_MONTHS, renewalRefusal } from "../premium/duration";
 import {
   isAcceptableIdentifier,
   normalizePhone,
@@ -133,7 +133,8 @@ allowlistRouter.get("/allowlist/lookup", async (req, res) => {
  *
  * The owner's habit is to work from this page, but a number that is already on
  * the list cannot be added again — so renewal needs its own action. Same rules
- * as the users page: still-running terms are extended, expired ones restart.
+ * as the users page: still-running terms are extended, expired ones restart,
+ * and a term with more than RENEW_WINDOW_DAYS left is refused (2026-12-14).
  */
 allowlistRouter.post("/allowlist/:id/renew", async (req, res) => {
   const id = idParam.parse(req.params.id);
@@ -148,6 +149,8 @@ allowlistRouter.post("/allowlist/:id/renew", async (req, res) => {
 
   const user = await prisma.user.findUnique({ where: { id: entry.claimedBy } });
   if (!user) throw new ApiError(404, "Claimed account no longer exists");
+  const refusal = renewalRefusal(user);
+  if (refusal) throw new ApiError(409, refusal);
 
   const premiumUntil = extendPremium(user.premiumUntil);
   await prisma.user.update({

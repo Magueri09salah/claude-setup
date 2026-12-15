@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Pressable,
+  RefreshControl,
   ScrollView,
   StyleSheet,
   Text,
@@ -11,12 +12,14 @@ import {
 import { useOpenLocked } from "@/auth/useOpenLocked";
 import { listSeries, type LicenceCategory, type SeriesRow } from "@/db";
 import { Icon } from "@/components/Icon";
+import { RefreshButton } from "@/components/RefreshButton";
 import { LICENCE_TITLE } from "@/licence";
 import { bestScoresBySeries, type BestScore } from "@/db/attempts";
 import { wantedIds } from "@/db/downloads";
 import { downloadedCountsBySeries } from "@/db/questions";
 import { isDownloading, requestDownload } from "@/sync/engine";
-import { useSyncStatus } from "@/sync/useSyncStatus";
+import { useManualRefresh } from "@/sync/useManualRefresh";
+import { useSyncOutcome, useSyncStatus } from "@/sync/useSyncStatus";
 import { colors, font, radius, shadow, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { useBottomInset } from "@/theme/useScreenInsets";
@@ -43,6 +46,11 @@ export default function ExamListScreen() {
   // Series whose last «تحميل» found no connection.
   const [offline, setOffline] = useState<Set<number>>(new Set());
   const sync = useSyncStatus();
+  const { running: syncing, lastResult } = useSyncOutcome();
+  // Refresh button + pull-to-refresh (owner request 2026-12-15): a new or
+  // changed series from the panel shows now, not at the next minute's check.
+  // The list re-reads by itself as the sync lands (the effect below).
+  const { refreshing, refresh } = useManualRefresh();
 
   const readContent = useCallback(() => {
     setSeries(listSeries(category));
@@ -88,15 +96,34 @@ export default function ExamListScreen() {
 
   return (
     <ScreenBackground style={styles.screen}>
-      <ScrollView contentContainerStyle={[styles.content, { paddingBottom }]}>
+      <ScrollView
+        contentContainerStyle={[styles.content, { paddingBottom }]}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={refresh}
+            tintColor={colors.lessons}
+            colors={[colors.onAccent]}
+            progressBackgroundColor={colors.lessons}
+          />
+        }
+      >
+        {/* Controls on the left (LTR row): back, then refresh; title right. */}
         <View style={styles.header}>
           <Pressable onPress={() => router.back()} hitSlop={10}>
             <Icon name="back" size={26} color={colors.text} />
           </Pressable>
+          <RefreshButton refreshing={refreshing} onPress={refresh} />
           <Text style={[styles.title, styles.titleFlex]}>
             {LICENCE_TITLE[category]}
           </Text>
         </View>
+
+        {!syncing && lastResult === "offline" && (
+          <Text style={styles.offline}>
+            لا يوجد اتصال — يتم عرض المحتوى المحفوظ
+          </Text>
+        )}
 
         {series.length === 0 ? (
           <Text style={styles.empty}>
@@ -254,6 +281,7 @@ const styles = StyleSheet.create({
   title: { ...type.display, color: colors.text },
   titleFlex: { flex: 1, textAlign: "right" },
   empty: { ...type.body, color: colors.textDim, marginTop: space.md },
+  offline: { ...type.label, color: colors.text, textAlign: "right" },
   card: {
     backgroundColor: colors.surface,
     borderRadius: radius.lg,

@@ -32,6 +32,7 @@ import type { AllowlistEntry } from "../api/types";
 import { formatCasablanca } from "../casablanca";
 import { exportExcel, exportPdf, type ExportColumn } from "../export";
 import { notifyError, notifySuccess } from "../notify";
+import { canRenew, RENEW_WINDOW_DAYS } from "../renewal";
 
 /** Subscription state of the account that claimed a number. */
 function termLabel(
@@ -41,7 +42,8 @@ function termLabel(
   if (!u.premiumUntil) return { text: "مدى الحياة", color: "teal" };
   const days = Math.ceil((new Date(u.premiumUntil).getTime() - Date.now()) / 86_400_000);
   if (days < 0) return { text: "منتهي", color: "red" };
-  if (days <= 14) return { text: `${days} يوم متبقٍ`, color: "orange" };
+  // Orange = the renew button is showing (canRenew).
+  if (days <= RENEW_WINDOW_DAYS) return { text: `${days} يوم متبقٍ`, color: "orange" };
   return { text: `${days} يوم متبقٍ`, color: "teal" };
 }
 
@@ -494,16 +496,19 @@ export function AllowlistPage() {
                   </Table.Td>
                   <Table.Td>
                     <Group gap={4} justify="flex-end" wrap="nowrap">
-                      {e.claimedUser && (
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          color="green"
-                          onClick={() => void renew(e)}
-                        >
-                          +3 أشهر
-                        </Button>
-                      )}
+                      {/* Same rule as المستخدمون (2026-12-14): only with no
+                          access, an ended term or the last 14 days left. */}
+                      {e.claimedUser &&
+                        canRenew(e.claimedUser.isPremium, e.claimedUser.premiumUntil) && (
+                          <Button
+                            size="compact-xs"
+                            variant="light"
+                            color="green"
+                            onClick={() => void renew(e)}
+                          >
+                            +3 أشهر
+                          </Button>
+                        )}
                       <ActionIcon
                         variant="subtle"
                         color="red"

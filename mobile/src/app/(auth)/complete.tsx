@@ -10,6 +10,7 @@ import { BrandIcon, GoogleMark } from "@/components/BrandIcon";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { colors, font, radius, space, type } from "@/theme/tokens";
+import { useBottomInset } from "@/theme/useScreenInsets";
 
 /**
  * The phone step after a FIRST Google/Apple sign-in (owner decision
@@ -33,6 +34,9 @@ export default function CompleteSignupScreen() {
   const [phone, setPhone] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // Edge to edge: end above Android's navigation bar (owner report 2026-12-15).
+  // Before the early return below — a hook must run on every render.
+  const paddingBottom = useBottomInset(space.lg);
 
   // Opened without a pending sign-in (an old link, a restored screen). Not
   // while signing in: the root layout is already swapping this group out.
@@ -89,7 +93,7 @@ export default function CompleteSignupScreen() {
       {/* "padding" on Android too — see register.tsx. */}
       <KeyboardAvoidingView behavior="padding" style={styles.flex}>
         <ScrollView
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[styles.content, { paddingBottom }]}
           keyboardShouldPersistTaps="handled"
         >
           <Text style={styles.title}>خطوة أخيرة</Text>
@@ -117,7 +121,7 @@ export default function CompleteSignupScreen() {
             ltr
             autoComplete="tel"
             keyboardType="phone-pad"
-            placeholder="0612345678"
+            placeholder="06XXXXXXXX / 07XXXXXXXX"
             value={phone}
             onChangeText={setPhone}
           />

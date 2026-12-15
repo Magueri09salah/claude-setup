@@ -35,6 +35,20 @@ async function load(force: boolean): Promise<LiveSettings> {
   return inflight;
 }
 
+// Every mounted useLive, so a refresh started elsewhere reaches them all.
+const listeners = new Set<(s: LiveSettings) => void>();
+
+/**
+ * Re-read the live settings from the server for every screen showing them —
+ * home's pull-to-refresh / refresh button (2026-12-15), so a time changed in
+ * the panel shows at once. Offline: the cached settings stay.
+ */
+export function reloadLiveSettings(): void {
+  load(true)
+    .then((data) => listeners.forEach((l) => l(data)))
+    .catch(() => undefined);
+}
+
 /** Local calendar day — the phone is in Morocco, so this is Casablanca's day. */
 function localDay(at = new Date()): string {
   return `${at.getFullYear()}-${at.getMonth() + 1}-${at.getDate()}`;
@@ -151,6 +165,13 @@ export function useLive(tick = true): UseLive {
       setSeen(getMeta(SEEN_KEY)); // re-read after the lives view marked it
     }, [fetchNow]),
   );
+
+  useEffect(() => {
+    listeners.add(setSettings);
+    return () => {
+      listeners.delete(setSettings);
+    };
+  }, []);
 
   useEffect(() => {
     if (!tick) return;

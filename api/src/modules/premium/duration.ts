@@ -42,3 +42,39 @@ export function extendPremium(
   const base = current && current > now ? current : now;
   return addPremiumMonths(base);
 }
+
+/**
+ * How close to its end a running term may be renewed from the panel (owner
+ * decision 2026-12-14). المستخدمون and المجموعة المجانية show «+3 أشهر» only
+ * for an account with no access, an ended term, or this many days left or
+ * fewer — the point where the panel turns the days left orange.
+ */
+export const RENEW_WINDOW_DAYS = 14;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Why a manual grant or renewal must not happen now, or null when it may.
+ *
+ * Refused while a term has more than RENEW_WINDOW_DAYS to run: the button is
+ * hidden then, and a press from a page left open since before, or from the
+ * owner and the assistant answering the same message, would hand out six
+ * months. Refused for a LIFETIME account too (granted before 2026-08-26,
+ * premiumUntil null): extendPremium would cut it down to three months.
+ *
+ * Takes the RAW isPremium flag. An ended term still has it set; its date in
+ * the past is what makes it renewable.
+ */
+export function renewalRefusal(
+  user: { isPremium: boolean; premiumUntil: Date | null },
+  now: Date = new Date(),
+): string | null {
+  if (!user.isPremium) return null;
+  if (user.premiumUntil === null) {
+    return "هذا الحساب مفتوح مدى الحياة — لا يحتاج إلى تجديد.";
+  }
+  if (user.premiumUntil.getTime() - now.getTime() > RENEW_WINDOW_DAYS * DAY_MS) {
+    return `الاشتراك ما زال سارياً — يمكن تجديده في آخر ${RENEW_WINDOW_DAYS} يوماً فقط.`;
+  }
+  return null;
+}

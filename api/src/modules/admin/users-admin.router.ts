@@ -5,7 +5,7 @@ import { ApiError } from "../../middleware/errors";
 import { deleteAccount } from "../auth/auth.service";
 import { prisma } from "../../prisma";
 import { setUserPremium } from "../payments/payments.service";
-import { extendPremium, PREMIUM_MONTHS } from "../premium/duration";
+import { extendPremium, PREMIUM_MONTHS, renewalRefusal } from "../premium/duration";
 
 // The المستخدمون page: every registered account with its access status, plus
 // the manual premium toggle. Split out of payments-admin because an ASSISTANT
@@ -184,6 +184,12 @@ usersAdminRouter.post("/users/:id/premium", async (req, res) => {
   const { isPremium } = premiumBody.parse(req.body);
   const user = await prisma.user.findUnique({ where: { id } });
   if (!user) throw new ApiError(404, "User not found");
+  // «منح» is only offered to an account without access, but a page left open
+  // from before could still send it to one renewed since (2026-12-14).
+  if (isPremium) {
+    const refusal = renewalRefusal(user);
+    if (refusal) throw new ApiError(409, refusal);
+  }
   await setUserPremium(id, isPremium, req.auth!.userId);
   res.json({ id, isPremium });
 });
@@ -193,13 +199,16 @@ const renewBody = z.strictObject({}).optional();
 /**
  * "تجديد" — give this account another PREMIUM_MONTHS. This is the after-expiry
  * path the owner uses: find the candidate by phone or name, press renew.
- * Audited like every other grant.
+ * Audited like every other grant. Only with no access, an ended term or the
+ * last RENEW_WINDOW_DAYS left (owner decision 2026-12-14, renewalRefusal).
  */
 usersAdminRouter.post("/users/:id/renew", async (req, res) => {
   const id = z.uuid().parse(req.params.id);
   renewBody.parse(req.body ?? undefined);
   const user = await prisma.user.findUnique({ where: { id } });
   if (!user) throw new ApiError(404, "User not found");
+  const refusal = renewalRefusal(user);
+  if (refusal) throw new ApiError(409, refusal);
 
   const premiumUntil = extendPremium(user.premiumUntil);
   await prisma.user.update({

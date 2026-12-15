@@ -16,9 +16,13 @@ import { RegisterGuideButton } from "@/components/RegisterGuideButton";
 import { SocialSignInButtons } from "@/components/SocialSignInButtons";
 import { colors, font, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
+import { useBottomInset } from "@/theme/useScreenInsets";
 
 export default function RegisterScreen() {
   const { register } = useAuth();
+  // Edge to edge: the form scrolls, but its last line must end ABOVE
+  // Android's navigation bar, not behind it (owner report 2026-12-15).
+  const paddingBottom = useBottomInset(space.lg);
   const [username, setUsername] = useState("");
   const [phone, setPhone] = useState("");
   const [cinLast3, setCinLast3] = useState("");
@@ -102,7 +106,7 @@ export default function RegisterScreen() {
         style={styles.flex}
       >
         <ScrollView
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[styles.content, { paddingBottom }]}
           keyboardShouldPersistTaps="handled"
         >
           <Text style={styles.title}>إنشاء حساب جديد</Text>
@@ -136,13 +140,13 @@ export default function RegisterScreen() {
             ltr
             autoComplete="tel"
             keyboardType="phone-pad"
-            placeholder="0612345678"
+            placeholder="06XXXXXXXX / 07XXXXXXXX"
             value={phone}
             onChangeText={setPhone}
           />
           {/* Some candidates are given a registration number by the school
               instead of using their own phone (allowlist, 2026-09-29). With
-              only the 0612345678 placeholder to go on, those people assumed
+              only a phone-shaped placeholder to go on, those people assumed
               they had typed something wrong. The "digits only" half matters
               too: the number they are sent is written "MA.2233788760737664",
               and the keypad on this field cannot produce letters anyway. */}

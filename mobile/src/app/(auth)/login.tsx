@@ -8,6 +8,7 @@ import {
   Text,
   View,
 } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ApiError } from "@/api/client";
 import { useAuth } from "@/auth/AuthContext";
 import { BrandLogo } from "@/components/BrandLogo";
@@ -17,6 +18,7 @@ import { RegisterGuideButton } from "@/components/RegisterGuideButton";
 import { SocialSignInButtons } from "@/components/SocialSignInButtons";
 import { colors, font, radius, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
+import { useBottomInset } from "@/theme/useScreenInsets";
 
 const PROVIDER_NAME = { google: "Google", apple: "Apple" } as const;
 
@@ -37,6 +39,12 @@ export default function LoginScreen() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  // Edge to edge: the page ends ABOVE Android's navigation bar and starts
+  // under the status bar (owner report 2026-12-15 — «ليس لديك حساب؟» sat
+  // behind the white 3-button bar). Small margins on purpose: with the logo
+  // and gaps below, the whole page fits on a 360×800 phone without scrolling.
+  const insets = useSafeAreaInsets();
+  const paddingBottom = useBottomInset(space.md);
 
   // The phone step sends people BACK to this screen (already mounted), so the
   // number has to follow the pending link, not just the first render.
@@ -73,10 +81,13 @@ export default function LoginScreen() {
       {/* "padding" on Android too — see register.tsx. */}
       <KeyboardAvoidingView behavior="padding" style={styles.flex}>
         <ScrollView
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[
+            styles.content,
+            { paddingTop: insets.top + space.md, paddingBottom },
+          ]}
           keyboardShouldPersistTaps="handled"
         >
-          <BrandLogo size={120} style={styles.logo} />
+          <BrandLogo size={80} />
           <Text style={styles.title}>مرحباً بك 👋</Text>
           <Text style={styles.subtitle}>
             سجّل الدخول أو أنشئ حسابك للتحضير لامتحان رخصة السياقة
@@ -107,7 +118,7 @@ export default function LoginScreen() {
             autoCapitalize="none"
             autoComplete="tel"
             keyboardType="phone-pad"
-            placeholder="0612345678"
+            placeholder="06XXXXXXXX / 07XXXXXXXX"
             value={phone}
             onChangeText={setPhone}
           />
@@ -119,12 +130,14 @@ export default function LoginScreen() {
             onChangeText={setPassword}
           />
 
-          <PrimaryButton
-            label="تسجيل الدخول"
-            loading={loading}
-            disabled={!phone.trim() || !password}
-            onPress={() => void submit()}
-          />
+          <View style={styles.submit}>
+            <PrimaryButton
+              label="تسجيل الدخول"
+              loading={loading}
+              disabled={!phone.trim() || !password}
+              onPress={() => void submit()}
+            />
+          </View>
 
           <Link href="/forgot" style={styles.link}>
             نسيت كلمة المرور؟
@@ -142,18 +155,19 @@ export default function LoginScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1 },
   flex: { flex: 1 },
+  // Top/bottom padding come from the safe-area insets (see the component).
+  // gap is space.sm, not md, and the logo is 80 (was 120): together that is
+  // what lets the page fit one screen (owner decision 2026-12-15).
   content: {
     flexGrow: 1,
     justifyContent: "center",
-    padding: space.lg,
-    paddingTop: space.xxl,
-    gap: space.md,
+    paddingHorizontal: space.lg,
+    gap: space.sm,
     // Forms stay a comfortable width when the phone is turned sideways.
     width: "100%",
     maxWidth: 520,
     alignSelf: "center",
   },
-  logo: { marginBottom: space.sm },
   title: {
     ...type.display,
     color: colors.text,
@@ -163,8 +177,9 @@ const styles = StyleSheet.create({
     ...type.body,
     color: colors.textDim,
     textAlign: "right",
-    marginBottom: space.sm,
   },
+  // A little more air above the main button than between the fields.
+  submit: { marginTop: space.sm },
   linkCard: {
     backgroundColor: colors.surface,
     borderRadius: radius.md,
@@ -191,7 +206,6 @@ const styles = StyleSheet.create({
     ...type.label,
     color: colors.textDim,
     textAlign: "center",
-    marginTop: space.sm,
   },
   linkStrong: { color: colors.lessons, fontFamily: font.bold },
 });

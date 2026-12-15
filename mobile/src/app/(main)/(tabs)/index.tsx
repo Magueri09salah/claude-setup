@@ -1,19 +1,25 @@
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
-import { ScrollView, StyleSheet, Text, View } from "react-native";
+import { RefreshControl, ScrollView, StyleSheet, Text, View } from "react-native";
 import { FeatureCard } from "@/components/FeatureCard";
 import { WelcomeSplash } from "@/components/WelcomeSplash";
 import { LiveSection } from "@/components/LiveSection";
 import { LivesBell } from "@/components/LivesBell";
+import { RefreshButton } from "@/components/RefreshButton";
+import { reloadLiveSettings } from "@/lives/useLive";
 import { hasLocalContent, runSync } from "@/sync/engine";
+import { useManualRefresh } from "@/sync/useManualRefresh";
 import { useSyncOutcome } from "@/sync/useSyncStatus";
 import { colors, space, type } from "@/theme/tokens";
 import { ScreenBackground } from "@/components/ScreenBackground";
 
 export default function HomeScreen() {
-  // Whoever ran it — cold start, coming back to the app, an automatic retry —
-  // since there is no refresh button here any more (owner request 2026-12-02).
+  // Whoever ran it — cold start, coming back to the app, the once-a-minute
+  // check, an automatic retry, or the refresh below.
   const { running: syncing, lastResult } = useSyncOutcome();
+  // Refresh button + pull-to-refresh (owner request 2026-12-15): the content
+  // check right now, plus the live time, which is not part of the content.
+  const { refreshing, refresh } = useManualRefresh(reloadLiveSettings);
   // Re-read whenever a sync starts or ends (that is what re-renders this).
   const hasContent = hasLocalContent();
   // Only ever true on a device with nothing downloaded yet — captured once, so
@@ -41,17 +47,37 @@ export default function HomeScreen() {
 
   return (
     <ScreenBackground style={styles.screen}>
-      <ScrollView contentContainerStyle={styles.content}>
-        {/* Only the bell, on the RIGHT. The ☰ menu that sat on the left held
-            nothing but تسجيل الخروج, which moved to الإعدادات with a
-            confirmation (owner request 2026-12-09). The refresh button is
-            gone too (2026-12-02): content syncs on launch, on coming back to
-            the app, and retries by itself. */}
+      <ScrollView
+        contentContainerStyle={styles.content}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={refresh}
+            tintColor={colors.lessons}
+            colors={[colors.onAccent]}
+            progressBackgroundColor={colors.lessons}
+          />
+        }
+      >
+        {/* Refresh on the LEFT, bell on the RIGHT (LTR row). The ☰ menu that
+            sat on the left held nothing but تسجيل الخروج, which moved to
+            الإعدادات (2026-12-09). The refresh button, removed 2026-12-02, is
+            back by owner request 2026-12-15: content still syncs by itself
+            once a minute, this just asks the server now. */}
         <View style={styles.headerRow}>
+          <RefreshButton refreshing={refreshing} onPress={refresh} />
           <LivesBell />
         </View>
 
         <Text style={styles.title}>القائمة الرئيسية</Text>
+
+        {/* Under the title, not under the cards: after a pull-to-refresh the
+            top of the page is what is on screen. */}
+        {!syncing && lastResult === "offline" && (
+          <Text style={styles.offline}>
+            لا يوجد اتصال — يتم عرض المحتوى المحفوظ
+          </Text>
+        )}
 
         <View style={styles.cards}>
           {/* Car, not the traffic light: this is the B-licence series list, and
@@ -109,11 +135,6 @@ export default function HomeScreen() {
 
         {/* No download progress here (owner decision 2026-09-28): the files
             report themselves on the cards that need them. */}
-        {!syncing && lastResult === "offline" && (
-          <Text style={styles.offline}>
-            لا يوجد اتصال — يتم عرض المحتوى المحفوظ
-          </Text>
-        )}
         {!syncing && !hasContent && (
           <Text style={styles.empty}>
             لا يوجد محتوى بعد — سيتم تحميله تلقائياً عند توفر الإنترنت.
@@ -142,11 +163,11 @@ const styles = StyleSheet.create({
     maxWidth: 760,
     alignSelf: "center",
   },
-  // LTR layout (see _layout): flex-end puts the bell on the right.
+  // LTR layout (see _layout): first child (refresh) left, bell right.
   headerRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "flex-end",
+    justifyContent: "space-between",
   },
   title: {
     ...type.display,

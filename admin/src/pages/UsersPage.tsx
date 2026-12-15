@@ -27,6 +27,7 @@ import type { AdminUser, UserStatus } from "../api/types";
 import { useAuth } from "../auth";
 import { exportExcel, exportPdf, type ExportColumn } from "../export";
 import { notifyError, notifySuccess } from "../notify";
+import { canRenew, RENEW_WINDOW_DAYS } from "../renewal";
 
 const STATUS_META: Record<UserStatus, { label: string; color: string }> = {
   paid: { label: "🟢 مشترك", color: "green" },
@@ -50,8 +51,12 @@ function expiryLabel(u: AdminUser): { text: string; color: string } {
   if (d === null) return { text: "—", color: "dimmed" };
   if (d < 0) return { text: `انتهى منذ ${Math.abs(d)} يوم`, color: "red" };
   if (d === 0) return { text: "ينتهي اليوم", color: "red" };
-  // Two weeks out is when the owner wants to notice, not the day it dies.
-  return { text: `${d} يوم متبقٍ`, color: d <= 14 ? "orange" : "dimmed" };
+  // Two weeks out is when the owner wants to notice, not the day it dies —
+  // and when the renew button appears (canRenew).
+  return {
+    text: `${d} يوم متبقٍ`,
+    color: d <= RENEW_WINDOW_DAYS ? "orange" : "dimmed",
+  };
 }
 
 /**
@@ -500,15 +505,19 @@ export function UsersPage() {
                     {u.role !== "ADMIN" && (
                       <Group gap={4} justify="flex-end" wrap="nowrap">
                         {/* The after-expiry path: find them by phone or name,
-                            press this, they get another three months. */}
-                        <Button
-                          size="compact-xs"
-                          variant="light"
-                          color="green"
-                          onClick={() => void renew(u)}
-                        >
-                          {u.status === "expired" ? "تجديد 3 أشهر" : "+3 أشهر"}
-                        </Button>
+                            press this, they get another three months. Only
+                            with no access, an ended term or the last 14 days
+                            left (owner decision 2026-12-14). */}
+                        {canRenew(u.isPremium, u.premiumUntil) && (
+                          <Button
+                            size="compact-xs"
+                            variant="light"
+                            color="green"
+                            onClick={() => void renew(u)}
+                          >
+                            {u.status === "expired" ? "تجديد 3 أشهر" : "+3 أشهر"}
+                          </Button>
+                        )}
                         <Button
                           size="compact-xs"
                           variant={u.isPremium ? "subtle" : "light"}

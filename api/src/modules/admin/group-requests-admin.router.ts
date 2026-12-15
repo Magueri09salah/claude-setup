@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { Router } from "express";
 import { z } from "zod";
 import { ApiError } from "../../middleware/errors";
@@ -23,6 +24,11 @@ const listQuery = z.strictObject({
   // yyyy-mm-dd from the native date inputs, on "requested at".
   from: z.string().trim().max(10).optional(),
   to: z.string().trim().max(10).optional(),
+  // 100 rows a page on the panel (owner request 2026-12-14, like المستخدمون);
+  // the exports read every page at the cap. The list used to stop at the
+  // newest 1000 requests, and nothing past them could be reached.
+  page: z.coerce.number().int().min(1).default(1),
+  pageSize: z.coerce.number().int().min(1).max(500).default(100),
 });
 
 const idParam = z.uuid();
@@ -52,67 +58,95 @@ groupRequestsAdminRouter.get("/group-requests", async (req, res) => {
   const from = dayBound(q.from, false);
   const to = dayBound(q.to, true);
 
-  const requests = await prisma.groupRequest.findMany({
-    where: {
-      ...(q.status === "all" ? {} : { status: q.status }),
-      ...(from || to
-        ? {
-            createdAt: {
-              ...(from ? { gte: from } : {}),
-              ...(to ? { lte: to } : {}),
-            },
-          }
-        : {}),
-      ...(q.search
-        ? {
-            OR: [
-              { phone: { contains: q.search } },
-              {
-                user: {
-                  is: {
-                    OR: [
-                      {
-                        username: {
-                          contains: q.search,
-                          mode: "insensitive" as const,
-                        },
+  // Search + dates. The status filter comes on top for the table, but NOT for
+  // the counter cards: picking «في الانتظار» must not zero «مقبولون».
+  const matching: Prisma.GroupRequestWhereInput = {
+    ...(from || to
+      ? {
+          createdAt: {
+            ...(from ? { gte: from } : {}),
+            ...(to ? { lte: to } : {}),
+          },
+        }
+      : {}),
+    ...(q.search
+      ? {
+          OR: [
+            { phone: { contains: q.search } },
+            {
+              user: {
+                is: {
+                  OR: [
+                    {
+                      username: {
+                        contains: q.search,
+                        mode: "insensitive" as const,
                       },
-                      {
-                        fullName: {
-                          contains: q.search,
-                          mode: "insensitive" as const,
-                        },
+                    },
+                    {
+                      fullName: {
+                        contains: q.search,
+                        mode: "insensitive" as const,
                       },
-                      { phone: { contains: q.search } },
-                    ],
-                  },
+                    },
+                    { phone: { contains: q.search } },
+                  ],
                 },
               },
-            ],
-          }
-        : {}),
-    },
-    // Oldest PENDING first would bury new asks; the owner works newest-first
-    // on every other page, so keep that habit here too.
-    orderBy: { createdAt: "desc" },
-    take: 1000,
-    include: {
-      user: {
-        select: {
-          id: true,
-          username: true,
-          email: true,
-          fullName: true,
-          phone: true,
-          isPremium: true,
-          premiumUntil: true,
+            },
+          ],
+        }
+      : {}),
+  };
+  const where: Prisma.GroupRequestWhereInput =
+    q.status === "all" ? matching : { ...matching, status: q.status };
+
+  const [total, requests, byStatus] = await Promise.all([
+    prisma.groupRequest.count({ where }),
+    prisma.groupRequest.findMany({
+      where,
+      // Oldest PENDING first would bury new asks; the owner works newest-first
+      // on every other page, so keep that habit here too. The id tie-break
+      // keeps the order identical between two requests, so two rows sharing a
+      // createdAt can never swap between page 1 and page 2 (one shown twice,
+      // the other never).
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      skip: (q.page - 1) * q.pageSize,
+      take: q.pageSize,
+      include: {
+        user: {
+          select: {
+            id: true,
+            username: true,
+            email: true,
+            fullName: true,
+            phone: true,
+            isPremium: true,
+            premiumUntil: true,
+          },
         },
       },
-    },
-  });
+    }),
+    prisma.groupRequest.groupBy({
+      by: ["status"],
+      where: matching,
+      _count: { _all: true },
+    }),
+  ]);
+
+  const counts: Record<(typeof STATUSES)[number], number> = {
+    PENDING: 0,
+    APPROVED: 0,
+    REJECTED: 0,
+  };
+  for (const g of byStatus) counts[g.status] = g._count._all;
 
   const now = new Date();
   res.json({
+    total,
+    page: q.page,
+    pageSize: q.pageSize,
+    counts,
     requests: requests.map((r) => ({
       id: r.id,
       status: r.status,

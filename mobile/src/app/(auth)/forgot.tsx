@@ -14,6 +14,7 @@ import { Icon } from "@/components/Icon";
 import { PrimaryButton } from "@/components/PrimaryButton";
 import { ScreenBackground } from "@/components/ScreenBackground";
 import { colors, font, space, type } from "@/theme/tokens";
+import { useBottomInset } from "@/theme/useScreenInsets";
 
 /** The two new-password boxes — see the note where they are rendered. */
 const PASSWORD_BOX = {
@@ -33,6 +34,8 @@ const PASSWORD_BOX = {
 // to be told the code was wrong. Three wrong codes lock the account for 24h
 // (server-side).
 export default function ForgotPasswordScreen() {
+  // Edge to edge: end above Android's navigation bar (owner report 2026-12-15).
+  const paddingBottom = useBottomInset(space.lg);
   const [phone, setPhone] = useState("");
   const [cin, setCin] = useState("");
   const [resetToken, setResetToken] = useState<string | null>(null);
@@ -99,7 +102,7 @@ export default function ForgotPasswordScreen() {
     return (
       <ScreenBackground style={styles.screen}>
         <AuthBackBar />
-        <ScrollView contentContainerStyle={styles.centered}>
+        <ScrollView contentContainerStyle={[styles.centered, { paddingBottom }]}>
           <Icon name="checkCircle" size={48} color={colors.success} />
           <Text style={styles.title}>تم تغيير كلمة المرور</Text>
           <Text style={styles.subtitle}>
@@ -129,7 +132,7 @@ export default function ForgotPasswordScreen() {
         style={styles.flex}
       >
         <ScrollView
-          contentContainerStyle={styles.content}
+          contentContainerStyle={[styles.content, { paddingBottom }]}
           keyboardShouldPersistTaps="handled"
         >
           <Text style={styles.title}>نسيت كلمة المرور</Text>
@@ -148,7 +151,7 @@ export default function ForgotPasswordScreen() {
                 ltr
                 autoComplete="tel"
                 keyboardType="phone-pad"
-                placeholder="0612345678"
+                placeholder="06XXXXXXXX / 07XXXXXXXX"
                 value={phone}
                 onChangeText={setPhone}
               />
