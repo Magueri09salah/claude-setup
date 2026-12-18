@@ -29,7 +29,15 @@ import { api, mediaUrl } from "../api/client";
 import type { Product } from "../api/types";
 import { notifyError, notifySuccess } from "../notify";
 
-const EMPTY = { title: "", description: "", price: 0, isActive: true };
+// `price` holds what the box holds: "" while empty, so a new product starts
+// blank instead of with a 0 the owner types beside (150 became 1500).
+type ProductForm = {
+  title: string;
+  description: string;
+  price: number | string;
+  isActive: boolean;
+};
+const EMPTY: ProductForm = { title: "", description: "", price: "", isActive: true };
 
 // المتجر — products the school sells. No cart, no stock: a picture, a
 // description and a price; the candidate buys over WhatsApp.
@@ -37,7 +45,7 @@ export function ShopPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [modal, setModal] = useState(false);
   const [editing, setEditing] = useState<Product | null>(null);
-  const [form, setForm] = useState(EMPTY);
+  const [form, setForm] = useState<ProductForm>(EMPTY);
   // Files queued for upload in this dialog. Existing pictures are deleted on
   // the spot instead, so the two never need reconciling.
   const [newImages, setNewImages] = useState<File[]>([]);
@@ -118,12 +126,18 @@ export function ShopPage() {
       notifyError(new Error("اسم المنتج مطلوب"));
       return;
     }
+    const price =
+      typeof form.price === "number" ? form.price : Number.parseFloat(form.price);
+    if (!Number.isFinite(price) || price < 0) {
+      notifyError(new Error("الثمن مطلوب"));
+      return;
+    }
     setSaving(true);
     try {
       const fd = new FormData();
       fd.append("title", form.title.trim());
       fd.append("description", form.description.trim());
-      fd.append("price", String(form.price));
+      fd.append("price", String(price));
       fd.append("isActive", String(form.isActive));
       for (const file of newImages) fd.append("images", file);
 
@@ -328,14 +342,20 @@ export function ShopPage() {
             minRows={3}
             maxLength={2000}
           />
+          {/* NO thousandSeparator: the page is RTL, and a space between digit
+              groups is a neutral character the browser reorders, so 1 000 000
+              displayed as "000 000 1". Plain digits stay in order. */}
           <NumberInput
             label="الثمن (درهم)"
+            placeholder="مثال: 150"
             value={form.price}
-            onChange={(v) => setForm({ ...form, price: Number(v) || 0 })}
+            onChange={(v) => setForm({ ...form, price: v })}
             min={0}
             max={1000000}
+            clampBehavior="strict"
+            allowNegative={false}
             decimalScale={2}
-            thousandSeparator=" "
+            required
           />
           {/* Existing pictures, deletable one by one. The first is the cover. */}
           {editing && editing.images.length > 0 && (
