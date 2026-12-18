@@ -11,22 +11,6 @@ import { colors, space, type } from "@/theme/tokens";
 import { useBottomInset } from "@/theme/useScreenInsets";
 
 /**
- * Same settings as forgot.tsx's two new-password boxes — see the note there:
- * they keep iOS "Strong Password" and the password managers from taking over
- * a pair of secure fields, which made the second one refuse typing.
- */
-const PASSWORD_BOX = {
-  ltr: true,
-  secureTextEntry: true,
-  textContentType: "oneTimeCode",
-  autoComplete: "off",
-  importantForAutofill: "no",
-  autoCapitalize: "none",
-  autoCorrect: false,
-  spellCheck: false,
-} as const;
-
-/**
  * «إضافة كلمة مرور» (owner decision 2026-12-09), from الإعدادات, for an account
  * created with Google or Apple. Optional — never asked at sign-up. Afterwards
  * the account ALSO signs in with phone + password: the way out for an Apple
@@ -40,7 +24,6 @@ export default function AddPasswordScreen() {
   const { user, addPassword } = useAuth();
   const bottomInset = useBottomInset();
   const [password, setPassword] = useState("");
-  const [confirm, setConfirm] = useState("");
   const [cinLast3, setCinLast3] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -49,10 +32,6 @@ export default function AddPasswordScreen() {
     setError(null);
     if (password.length < 8) {
       setError("كلمة المرور يجب أن تكون 8 أحرف على الأقل");
-      return;
-    }
-    if (password !== confirm) {
-      setError("كلمتا المرور غير متطابقتين");
       return;
     }
     if (!/^[0-9]{3}$/.test(cinLast3.trim())) {
@@ -95,17 +74,17 @@ export default function AddPasswordScreen() {
 
           {error && <Text style={styles.error}>{error}</Text>}
 
+          {/* ONE password box, no «تأكيد كلمة المرور» — iOS refuses typing
+              in the second of two secure boxes in a row; see forgot.tsx. The
+              eye shows what was typed. Same setup as register's box. */}
           <AppTextInput
             label="كلمة المرور (8 أحرف فأكثر)"
-            {...PASSWORD_BOX}
+            ltr
+            secureTextEntry
+            autoCapitalize="none"
+            autoCorrect={false}
             value={password}
             onChangeText={setPassword}
-          />
-          <AppTextInput
-            label="تأكيد كلمة المرور"
-            {...PASSWORD_BOX}
-            value={confirm}
-            onChangeText={setConfirm}
           />
           <AppTextInput
             label="3 أرقام لاستعادة كلمة المرور"
@@ -123,7 +102,7 @@ export default function AddPasswordScreen() {
           <PrimaryButton
             label="حفظ كلمة المرور"
             loading={loading}
-            disabled={!password || !confirm || !cinLast3.trim()}
+            disabled={!password || !cinLast3.trim()}
             onPress={() => void submit()}
           />
         </ScrollView>
